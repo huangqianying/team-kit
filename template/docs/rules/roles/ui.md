@@ -61,15 +61,15 @@
 
 ## 提交纪律
 
-- 提交前 `git status --porcelain`，**只 `git add` 自己产出的路径**（你的 ＝ 当前版本的 `prototypes/<版本>/` ＋ `prototypes/README.md` ＋ 你自己那一份记录）。
+- 按 `AGENTS.md` 的同树提交纪律核对本次派活的原型文件、版本清单和原型交付说明，逐文件暂存和提交。
   **禁 `git add -A` / `git add .` / `git commit -a`；禁 `git stash`。**
-- **提交一律带路径**：`git commit -m "…" -- <你这次的全部路径>`（新文件先 `git add`，改名新旧路径都写），提交后 `git show --stat HEAD` 核对只有自己的路径（`AGENTS.md`「多角色同 worktree 下的提交纪律」）。
+- 提交后用 `git show --stat <提交>` 核对实际范围。
 - **回退未提交改动用「备份 ＋ `cp` 回 ＋ 核 md5」，不用 `git checkout -- <file>`。**
 - **dev server 若已在跑，不要 kill、不要另起一个**；端口冲突报出来。
 
 ## 交付
 
-改完 `prototypes/<版本>/` ＋ 落一份记录到 `docs/reviews/<版本>/`（**只许新建你自己那一份，不碰别人的**），关键验证给命令与输出；交接与形态确认用 `commit:prototypes/<版本>/...` 指认；按 `skills/team-ledger/SKILL.md` 用派活方给的 item 名落账（`--role ui --phase ui-proto`）；自己提交。在**本次调用内**按 `docs/rules/派活与交付.md`「二、回报」回报，不要假设自己还会被再次唤醒。
+改完 `prototypes/<版本>/` ＋ 按 `skills/manage-docs/SKILL.md` 落一份原型交付说明到 `docs/reviews/<版本>/`（**只许新建你自己那一份，不碰别人的**），关键验证给命令与输出；交接与形态确认用 `commit:prototypes/<版本>/...` 指认；按 `skills/team-ledger/SKILL.md` 用派活方给的 item 名落账（`--role ui --phase ui-proto`）；自己提交。在**本次调用内**按 `docs/rules/派活与交付.md`「二、回报」回报，不要假设自己还会被再次唤醒。
 
 需要别的角色出手时在结论里写明「需 X 角色做 Y」，**不要尝试派活** —— 派活由 SA 统一执行。
 **凡遇到「按裁定该做但做不成」或「这条口径两种读法结论相反」的，报出来交 SA，不要自裁。**

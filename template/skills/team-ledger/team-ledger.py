@@ -37,9 +37,6 @@ PHASES = {"requirement", "design", "ui-design", "ui-proto", "spec", "plan",
 # ui-design：存量账本行可能锚在它上面，保留以兼容，不要删。
 DECISIONS = {"APPROVED", "CR"}
 TERMINAL = {"完成", "交接"}
-# 能让整个工作项收口的只有「完成」：「交接」只是一棒传了出去，整件事未必结束
-# （如 PM 澄清完交回、主线 SE 仍在跑）。按「交接」收口会把主线的「进行中」一并折叠掉。
-ITEM_CLOSING = {"完成"}
 # 「球在别人半场」的状态：落账只记接续方、不派活，棒由 SA 读账本后主动派出——
 # 不指定接续方，SA 就看不出这一棒该给谁，等于掉棒。
 PENDING_STATUSES = {"交接", "待评审", "阻塞"}
@@ -165,32 +162,46 @@ def _read_events():
     return out
 
 
+def _key(e):
+    return e.get("version") or INFRA_VERSION, e.get("item")
+
+
+def _active_events(events):
+    """只取各版本工作项最近一次 SA 整项收口之后的事件，重开不恢复旧行。"""
+    closed = {_key(e): i for i, e in enumerate(events)
+               if e.get("role") == "sa" and not e.get("part") and e.get("status") == "完成"}
+    return [e for i, e in enumerate(events) if i > closed.get(_key(e), -1)]
+
+
 def _current(events):
-    """每个 (role, item, part) 取最新事件 = 当前态；没有 part 的是主线，part 为空串。"""
-    latest = {}
-    for e in events:
-        latest[(e.get("role"), e.get("item"), e.get("part") or "")] = e
-    return latest
+    return {(_key(e), e.get("role"), e.get("part") or ""): e for e in events}
 
 
 def _label(item, part):
-    """显示名：子产物行显示为「工作项/子产物」。"""
     return f"{item}/{part}" if part else item
 
 
-def _closed_items(events):
-    """已收口的工作项：该 item **主线**的最新一条事件为「完成」。
+def _row_label(key, part):
+    version, item = key
+    return f"{_label(item, part)} [{version}]"
 
-    收口语义落在 item 上，不落在行上 —— 行按 `(role, item, part)` 独立存活，而「完成」通常
-    只由收口方落一行，被评审方那一行会一直停在 `待评审`。按行判会把它当成停滞。
-    只在主线最新事件为「完成」时折叠（含该项下的子产物行）：重新开工（完成后再落非终态）即恢复逐行可见。
-    「交接」不收口（见 ITEM_CLOSING）；带 `--part` 的子产物事件只管自己那一行，不参与整项收口。
-    """
-    last = {}
+
+def _bases(events):
+    """新工作项共用起点。旧版各 part 的起点按原记录保留。"""
+    result = {}
     for e in events:
-        if e.get("item") and not e.get("part"):
-            last[e["item"]] = e
-    return {i for i, e in last.items() if e.get("status") in ITEM_CLOSING}
+        if e.get("base"):
+            result.setdefault(_key(e), {})[e.get("part") or ""] = e["base"].lower()
+    return result
+
+
+def _base_for(bases, part):
+    if part in bases:
+        return bases[part]
+    longest = max(bases.values(), key=len, default="")
+    if all(longest.startswith(old) for old in bases.values()):
+        return longest
+    return None  # 存量多起点，不能替新分工猜一个
 
 
 def _item_key(item):
@@ -355,49 +366,59 @@ def cmd_append(a):
         elif not ok:
             sys.exit(f"--base 提交在仓库里不存在：{base}")
 
+    version = version or _current_version()
+    # 读已有起点、核对并写入必须在同一把锁内，避免两个子任务同时抢到不同起点。
     with _locked():
-        _events = _read_events()
-    _existing = _existing_items(_events, a.role)
-    if a.force_new_item and not (a.note or "").strip():
-        sys.exit("--force-new-item 必须在 --note 里写明理由——"
-                 "绕过同名硬拒后，账本上看不出这次是有意另起还是手滑。")
-    if not a.force_new_item:
-        _key = _item_key(a.item)
-        _clash = next((x for x in _existing if _item_key(x) == _key and x != a.item), None)
-        if _clash:
-            sys.exit(
-                f"工作项同事异名：{a.role} 已有「{_clash}」，本次写成「{a.item}」。\n"
-                f"当前态按 (role,item) 归并——换个写法就会拆成两行，其中一行永远收不了口。\n"
-                f"**一个 item ＝ 一条独立的评审线（契约「附：状态账本」）**，"
-                f"拆成两行等于把一条线记成两条，其中一条没人认领。\n"
-                f"请原样沿用「{_clash}」；确属另一件事则加 --force-new-item。")
+        _events = [e for e in _read_events() if _key(e)[0] == version]
+        _existing = _existing_items(_events, a.role)
+        if a.force_new_item and not (a.note or "").strip():
+            sys.exit("--force-new-item 必须在 --note 里写明理由——"
+                     "绕过同名硬拒后，账本上看不出这次是有意另起还是手滑。")
+        if not a.force_new_item:
+            normalized = _item_key(a.item)
+            _clash = next((x for x in _existing if _item_key(x) == normalized and x != a.item), None)
+            if _clash:
+                sys.exit(
+                    f"工作项同事异名：{a.role} 已有「{_clash}」，本次写成「{a.item}」。\n"
+                    f"当前态按版本、工作项、角色和子产物归并——换个写法就会拆成两行，其中一行永远收不了口。\n"
+                    f"**一个 item ＝ 一条独立的评审线（契约「附：状态账本」）**，"
+                    f"拆成两行等于把一条线记成两条，其中一条没人认领。\n"
+                    f"请原样沿用「{_clash}」；确属另一件事则加 --force-new-item。")
 
-    if (a.role == "sa" and a.status == "交接" and a.to == "se" and phase == "dev" and not base
-            and not any(e.get("item") == a.item and (e.get("part") or "") == part
-                        and (e.get("base") or (e.get("role") == "sa" and e.get("status") == "交接"
-                                               and e.get("to") == "se" and e.get("phase") == "dev"))
-                        for e in _events)):    # 已记过起点，或升级前已派过开发（不追溯补记）
-        sys.exit(f"R3：给 SE 派开发活（--phase dev）须带 --base <起点提交>——"
-                 f"「{_label(a.item, part)}」还没记过起点提交。起点 = SE 开工所基于的集成分支（或线）提交，"
-                 f"「先失败再通过」和旧失败分类都以它为准（docs/rules/派活与交付.md「一」）。")
+        item_events = _active_events([e for e in _events if e.get("item") == a.item])
+        bases = _bases(item_events).get((version, a.item), {})
+        first = _base_for(bases, part)
+        if first is None and base and not any(
+                b.startswith(base.lower()) or base.lower().startswith(b) for b in bases.values()):
+            sys.exit("R3：存量工作项有多个起点，请指定已核实的原起点。")
+        if first and base and not (first.lower().startswith(base.lower()) or base.lower().startswith(first.lower())):
+            sys.exit(f"R3：工作项「{a.item}」的起点提交已是 {first}，不能改为 {base}。")
+        if a.role == "sa" and a.status == "交接" and a.to == "se" and phase == "dev":
+            if first is None and not base:
+                sys.exit("R3：存量工作项有多个起点，须核对后用 --base 指定本次分工的原起点。")
+            base = first or base
+            if not base and not any(e.get("role") == "sa" and e.get("status") == "交接"
+                                    and e.get("to") == "se" and e.get("phase") == "dev"
+                                    for e in item_events):  # 升级前已经派过开发的工作项不追溯
+                sys.exit(f"R3：工作项「{a.item}」首次给 SE 派开发活（--phase dev）须带 --base <起点提交>。"
+                         "子任务与返工沿用该提交（docs/rules/派活与交付.md「一」）。")
 
-    ev = {"ts": _now(), "role": a.role, "item": a.item, "phase": phase,
-          "status": a.status, "version": version or _current_version()}
-    if part:
-        ev["part"] = part                 # 子产物：只管自己那一行，不参与整项收口
-    if a.force_new_item:
-        ev["forced_new_item"] = True      # 留痕：这条是显式绕过同名硬拒建的
-    if successor:
-        ev["blocker_role" if a.status == "阻塞" else "to"] = successor
-    if a.round is not None:
-        ev["round"] = a.round
-    for k, v in (("decision", a.decision), ("review", a.review),
-                 ("blocker", a.blocker), ("note", a.note),
-                 ("base", base), ("no_commit", no_commit)):
-        if v:
-            ev[k] = v
-    line = json.dumps(ev, ensure_ascii=False) + "\n"
-    with _locked():
+        ev = {"ts": _now(), "role": a.role, "item": a.item, "phase": phase,
+              "status": a.status, "version": version}
+        if part:
+            ev["part"] = part                 # 子产物：只管自己那一行，不参与整项收口
+        if a.force_new_item:
+            ev["forced_new_item"] = True      # 留痕：这条是显式绕过同名硬拒建的
+        if successor:
+            ev["blocker_role" if a.status == "阻塞" else "to"] = successor
+        if a.round is not None:
+            ev["round"] = a.round
+        for k, v in (("decision", a.decision), ("review", a.review),
+                     ("blocker", a.blocker), ("note", a.note),
+                     ("base", base), ("no_commit", no_commit)):
+            if v:
+                ev[k] = v
+        line = json.dumps(ev, ensure_ascii=False) + "\n"
         fd = os.open(EVENTS, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
         try:
             os.write(fd, line.encode("utf-8"))
@@ -420,23 +441,21 @@ def cmd_stale(a):
     """
     with _locked():
         events = _read_events()
-    closed = _closed_items(events)
-    bases = {}
-    for e in events:
-        if e.get("base"):
-            bases[(e.get("item"), e.get("part") or "")] = e["base"]
-    rows, unknown, folded = [], [], 0
-    for (role, item, part), e in _current(events).items():
+    active = _active_events(events)
+    bases = _bases(active)
+    rows, unknown = [], []
+    current = _current(active)
+    folded = sum(k not in current and e.get("status") not in TERMINAL
+                 for k, e in _current(events).items())
+    for (key, role, part), e in current.items():
         if e.get("status") in TERMINAL:
             continue
-        if item in closed:
-            folded += 1          # item 已收口，这一行只是没人回来置终态
-            continue
+        item = _row_label(key, part)
         age = _hours_since(e.get("ts", ""))
         if age is None:
-            unknown.append((role, _label(item, part), e))
+            unknown.append((role, item, e))
         elif age >= a.hours:
-            rows.append((age, role, _label(item, part), e))
+            rows.append((age, role, item, e))
 
     def _tail(e):
         """接续方 ＋ 卡点：非终态行的意义全在「棒在谁手里」。"""
@@ -449,7 +468,9 @@ def cmd_stale(a):
             bits.append(f"卡在 {e['blocker']}")
         if e.get("round") not in (None, ""):
             bits.append(f"r{e['round']}")
-        b = bases.get((e.get("item"), e.get("part") or ""))
+        b = _base_for(bases.get(_key(e), {}), e.get("part") or "")
+        if b is None:
+            bits.append("多起点待核对")
         if b:
             bits.append(f"起点 {b[:8]}")
         return ("  " + " · ".join(bits)) if bits else ""
@@ -489,11 +510,9 @@ def cmd_owner(a):
     """
     with _locked():
         events = _read_events()
-    closed = _closed_items(events)
-    rows = [(e.get("ts", ""), role, _label(item, part), e)
-            for (role, item, part), e in _current(events).items()
-            if _successor(e) == OWNER_ROLE
-            and e.get("status") not in TERMINAL and item not in closed]
+    rows = [(e.get("ts", ""), role, _row_label(key, part), e)
+            for (key, role, part), e in _current(_active_events(events)).items()
+            if _successor(e) == OWNER_ROLE and e.get("status") not in TERMINAL]
     if not rows:
         print("[team-ledger] 无待产品负责人裁决的项")
         return
@@ -505,6 +524,8 @@ def cmd_owner(a):
         print(f"  {ts}  {role}  {item}{aged}")
         if e.get("blocker"):
             print(f"      卡点：{e['blocker']}")
+        elif e.get("note"):
+            print("      说明：" + " ".join(e["note"].splitlines()))
     sys.exit(1)
 
 
@@ -529,7 +550,7 @@ def main():
                      help="阻塞 的被卡方；写 owner 则进待裁决清单")
     apd.add_argument("--blocker", default="")
     apd.add_argument("--note", default="")
-    apd.add_argument("--base", default=None, help="起点提交：给 SE 派开发活（--phase dev）首次必填")
+    apd.add_argument("--base", default=None, help="工作项首次派开发活（--phase dev）必填，子任务继承")
     apd.add_argument("--no-commit", dest="no_commit", default=None,
                      help="没有产物提交时写明理由（pm/ui/se/qa 落 待评审/完成/交接 时替代提交号）")
     apd.add_argument("--version", default="", help="省略即用 system-version.json 的版本")

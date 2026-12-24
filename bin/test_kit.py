@@ -130,6 +130,7 @@ DISPATCH_RULE = "docs/rules/派活与交付.md"
 
 def t_dispatch_rule_in_kernel():
     files, _ = kit.kernel_files()
+    ok("docs/rules/测试规范.md" in files, "测试规范.md 在内核清单里")
     ok(DISPATCH_RULE in files, "派活与交付.md 在内核清单里")
     p = os.path.join(kit.TEMPLATE, DISPATCH_RULE)
     text = open(p, encoding="utf-8").read() if os.path.exists(p) else ""

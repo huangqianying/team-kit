@@ -90,6 +90,62 @@ def t_scope(tmp):
     check("scope 提交不存在 → 2", r.returncode == 2, out(r))
 
 
+def t_scope_parallel(tmp):
+    d = new_repo(tmp)
+    base = git(d, "rev-parse", "HEAD")
+    write(d, "shared/other", "a")
+    other = commit(d)
+    write(d, "src/deep/用例.txt", "x")
+    own = commit(d)
+    args = ["scope", "--base", base, "--commits", own, "--allow", "src"]
+    r = run(args, d)
+    check("漏报中间提交须核实归属", r.returncode == 2 and other in out(r), out(r))
+    r = run(args + ["--accounted", other], d)
+    check("已核他人提交不算当前实例越界", r.returncode == 0, out(r))
+    r = run(args[:-1] + ["src/*", "--accounted", other], d)
+    check("星号不跨目录", r.returncode == 1 and "用例.txt" in out(r), out(r))
+    r = run(["scope", "--base", base, "--lane-head", own, "--allow", "src"], d)
+    check("整线核净变化不排除他人提交", r.returncode == 1 and "shared/other" in out(r), out(r))
+
+
+def t_scope_merge(tmp):
+    d = new_repo(tmp)
+    write(d, "shared/x", "base")
+    base = commit(d)
+    git(d, "branch", "lane/a")
+    write(d, "shared/x", "upstream")
+    write(d, "unrelated", "upstream")
+    up = commit(d)
+    git(d, "checkout", "-q", "lane/a")
+    write(d, "shared/x", "ours")
+    own = commit(d)
+    git(d, "merge", "--no-edit", "-X", "ours", up)
+    r = run(["scope", "--base", own, "--commits", "HEAD", "--allow", "src/"], d)
+    check("合并覆盖算越界，正常同步的文件不算", r.returncode == 1 and
+          "shared/x" in out(r) and "unrelated" not in out(r), out(r))
+    r = run(["scope", "--base", up, "--lane-head", "HEAD", "--allow", "src/"], d)
+    check("合入预检核对相对集成分支的覆盖", r.returncode == 1 and "shared/x" in out(r), out(r))
+    r = run(["scope", "--base", up, "--commits", own, "--allow", "shared/"], d)
+    check("非第一父链的起点不可判通过", r.returncode == 2, out(r))
+
+
+def t_migration_formats(tmp):
+    d = new_repo(tmp)
+    write(d, "db/0002_unknown.py", "x")
+    args = ["migrations", "--dir", "db"]
+    r = run(args, d)
+    check("非 Flyway 迁移判不了", r.returncode == 2, out(r))
+    write(d, "db/V1.02__a.sql", "a")
+    r = run(args, d)
+    check("混合格式不静默通过", r.returncode == 2, out(r))
+    a = commit(d)
+    os.remove(os.path.join(d, "db/V1.02__a.sql"))
+    write(d, "db/V1_2__b.sql", "b")
+    b = commit(d)
+    r = run(args + ["--refs", a, b], d)
+    check("跨提交多段版本归一判重", r.returncode == 1 and "V1.2" in out(r), out(r))
+
+
 def t_migrations(tmp):
     d = new_repo(tmp)
     write(d, "db/mig/V3__a.sql", "")
@@ -134,7 +190,7 @@ def t_plan(tmp):
 def t_lanes(tmp):
     d = new_repo(tmp)
     git(d, "branch", "lane/x")                      # 有分支、没登记 ⇒ 多出
-    git(d, "branch", "lane/y2")                     # 有分支、已登记 ⇒ 一致
+    git(d, "worktree", "add", "-q", "-b", "lane/y2", os.path.join(tmp, "y2"))
     led = ledger(tmp, [
         {"ts": "2026-11-23 10:00", "role": "sa", "item": "w1", "status": "交接", "to": "se",
          "note": "开线 lane/y 与 lane/y2，工作树 ../repo.lanes/y；泛指 lane/worktree 不算"},
@@ -150,6 +206,84 @@ def t_lanes(tmp):
     check("已登记且存在的 lane/y2 不报", "lane/y2" not in o, o)
     check("已收口工作项的 lane/z 不报", "lane/z" not in o, o)
     check("lane/worktree 泛指不报", "lane/worktree" not in o, o)
+
+
+def t_lanes_retirement(tmp):
+    d = new_repo(tmp)
+    wt = os.path.join(tmp, "fix")
+    git(d, "worktree", "add", "-q", "-b", "lane/alpha-fix1", wt)
+    events = [
+        {"role": "sa", "item": "w1", "status": "进行中", "note": f"并行线登记：lane/alpha {tmp}/alpha"},
+        {"role": "sa", "item": "w1", "part": "拆线-alpha", "status": "完成",
+         "note": "并行线退役：lane/alpha\n集成自测通过，候选可待验收"},
+        {"role": "sa", "item": "w1", "status": "阻塞", "blocker_role": "owner",
+         "note": f"含 lane/alpha 的候选待验收\n并行线登记：lane/alpha-fix1 {wt}"},
+        {"role": "sa", "item": "测试服验收", "status": "进行中", "note": "部署候选，包含 lane/alpha"},
+        {"role": "sa", "item": "依赖方", "status": "进行中", "note": "引用 lane/alpha 和 lane/old"},
+        {"role": "qa", "item": "测试", "status": "进行中", "note": f"并行线登记：lane/other {wt}"},
+    ]
+    env = {"TEAM_LEDGER_DIR": ledger(tmp, events)}
+    r = run(["lanes"], d, env)
+    check("已退役的线在工作项仍待验收时不报缺失", r.returncode == 0, out(r))
+
+    git(d, "branch", "lane/alpha")
+    r = run(["lanes"], d, env)
+    check("退役后遗留的同名分支报多出", r.returncode == 1 and "多出" in out(r)
+          and "  lane/alpha" in out(r).splitlines() and "缺失" not in out(r), out(r))
+
+    git(d, "branch", "-d", "lane/alpha")
+    events.append({"role": "sa", "item": "w2", "status": "进行中", "note": "登记 lane/alpha"})
+    events.append({"role": "qa", "item": "w2", "part": "qa", "status": "完成",
+                   "note": "并行线退役：lane/alpha"})
+    r = run(["lanes"], d, {"TEAM_LEDGER_DIR": ledger(tmp, events)})
+    check("退役限于 SA 登记的原工作项", r.returncode == 1 and "缺失" in out(r)
+          and "lane/alpha" in out(r) and "alpha-fix1" not in out(r), out(r))
+
+
+def t_lanes_worktrees(tmp):
+    d = new_repo(tmp)
+    wt = os.path.join(tmp, "开发 线")
+    git(d, "branch", "lane/a")
+    env = {"TEAM_LEDGER_DIR": ledger(tmp, [
+        {"role": "sa", "item": "A", "status": "进行中", "note": f"并行线登记：lane/a {wt}\n起点已确认"}])}
+    r = run(["lanes"], d, env)
+    check("只有分支时报工作树缺失", r.returncode == 1 and "lane/a 工作树" in out(r), out(r))
+    other = os.path.join(tmp, "elsewhere")
+    git(d, "worktree", "add", "-q", other, "lane/a")
+    r = run(["lanes"], d, env)
+    check("登记路径和实际路径不符", r.returncode == 1 and "路径不符" in out(r), out(r))
+    git(d, "worktree", "move", other, wt)
+    r = run(["lanes"], wt, env)
+    check("路径含空格及中文，在线内检查", r.returncode == 0, out(r))
+    write(wt, "a.txt", "a")
+    commit(wt)
+    git(d, "merge", "-q", "--no-ff", "--no-edit", "lane/a")
+    sha = git(d, "rev-parse", "HEAD")
+    git(wt, "checkout", "-q", "--detach", "HEAD")
+    r = run(["lanes"], d, env)
+    check("任意 detached 提交不算集成自测", r.returncode == 1 and "集成合并提交" in out(r), out(r))
+    git(wt, "checkout", "-q", "--detach", sha)
+    write(d, "b.txt", "b")
+    commit(d)
+    r = run(["lanes"], d, env)
+    check("集成头前进后原线仍可在合并提交自测", r.returncode == 0, out(r))
+    branch = git(d, "branch", "--show-current")
+    write(d, "docs/rules/工程配置.md", f"- **集成分支**：`{branch}`\n")
+    git(d, "checkout", "-q", "--detach", sha + "^1")
+    r = run(["lanes"], d, env)
+    check("主工作树临时切换后按配置核集成历史", r.returncode == 0, out(r))
+    git(d, "checkout", "-q", branch)
+    old = {"TEAM_LEDGER_DIR": ledger(tmp, [{"role": "sa", "item": "A", "note": "开线 lane/a"}])}
+    r = run(["lanes"], d, old)
+    check("旧登记可唯一关联 detached 自测工作树", r.returncode == 0, out(r))
+    ledger(tmp, [{"role": "sa", "item": "A", "note": f"并行线登记：lane/a {wt}"}])
+    git(d, "branch", "-d", "lane/a")
+    r = run(["lanes"], d, env)
+    check("只剩 detached 工作树时报分支缺失", r.returncode == 1 and "lane/a 分支" in out(r), out(r))
+    git(d, "branch", "lane/a", sha + "^2")
+    shutil.rmtree(wt)
+    r = run(["lanes"], d, env)
+    check("Git 残留工作树记录不能代替实际目录", r.returncode == 1 and "lane/a 工作树" in out(r), out(r))
 
 
 # ───────────────────────── hook.py ─────────────────────────
@@ -282,6 +416,9 @@ def t_subagent_stop_reminds_once(tmp):
                    env=dict(os.environ, TEAM_LEDGER_DIR=led, TEAM_LEDGER_GIT_DIR=d), capture_output=True)
     r = hook("SubagentStop", dict(stop, agent_id="a2"), env, cwd=d)
     check("SE 落过账 → 不提醒", r.stdout.strip() == "", r.stdout)
+    hook("SubagentStart", dict(base, agent_id="again", agent_type="se"), env, cwd=d)
+    r = hook("SubagentStop", dict(stop, agent_id="again"), env, cwd=d)
+    check("同分钟上一棒的事件不能替本棒落账", "还没有落账" in ctx(r), out(r))
     hook("SubagentStart", dict(base, hook_event_name="SubagentStart", agent_id="a3", agent_type="Explore"), env, cwd=d)
     r = hook("SubagentStop", dict(stop, agent_id="a3", agent_type="Explore"), env, cwd=d)
     check("非团队角色不提醒", r.stdout.strip() == "", r.stdout)
@@ -291,12 +428,41 @@ def t_subagent_stop_reminds_once(tmp):
 def t_session_start_lanes_first(tmp):
     evs = [{"ts": "2026-11-23 10:00", "role": "pm", "item": f"等裁决很长的工作项名字{i}", "status": "阻塞",
             "blocker_role": "owner", "blocker": "等负责人裁定一段相当长的说明文字" * 12} for i in range(30)]
+    evs.append({"role": "sa", "item": "w", "status": "交接", "note": "开线 lane/missing-x"})
     d, led = kit_project(tmp, evs)
     git(d, "branch", "lane/unregistered-x")
     r = hook("SessionStart", {"cwd": d, "session_id": "s", "source": "startup"}, {"TEAM_LEDGER_DIR": led}, cwd=d)
     c = ctx(r)
+    check("会话开始提示已登记的缺失项", "lane/missing-x" in c, c[:300])
     check("长账本下「未登记的线」仍在注入里", "lane/unregistered-x" in c, c[-300:])
     check("注入仍 ≤ 2000 字符", len(c) <= 2000, str(len(c)))
+
+
+def t_lanes_hook(tmp):
+    d, led = kit_project(tmp)
+    wt = os.path.join(tmp, "w")
+    git(d, "worktree", "add", "-q", "-b", "lane/x", wt)
+    git(d, "branch", "lane/other")
+    record = {"role": "sa", "item": "w1", "version": "v1", "status": "交接",
+              "note": f"- 并行线登记：\x60lane/x\x60 \x60{wt}\x60"}
+    evs = [record, dict(record, version="v2"), dict(record, role="qa", status="完成")]
+    env = {"TEAM_LEDGER_DIR": ledger(tmp, evs)}
+    r = run(["lanes"], d, env)
+    check("重复登记和未登记同时报", r.returncode == 1 and "重复登记" in out(r)
+          and "lane/other" in out(r), out(r))
+    r = hook("SessionStart", {"cwd": d, "session_id": "s"}, env, cwd=d)
+    check("重复登记不吞会话告警", "重复登记" in ctx(r) and "lane/other" in ctx(r), ctx(r))
+    git(d, "branch", "-d", "lane/other")
+    evs.append(dict(record, version="v2", status="完成", note="收口"))
+    ledger(tmp, evs)
+    r = run(["lanes"], d, env)
+    check("同名跨版本收口及 QA 完成不误收活线", r.returncode == 0, out(r))
+    git(d, "worktree", "remove", wt)
+    git(d, "branch", "-d", "lane/x")
+    evs.append(dict(record, part="retire", status="完成", note="并行线退役：\x60lane/x\x60（已合入）"))
+    ledger(tmp, evs)
+    r = run(["lanes"], d, env)
+    check("容许退役标记的反引号及括号", r.returncode == 0, out(r))
 
 
 def t_lane_worktree_edit(tmp):
@@ -410,7 +576,7 @@ def t_notebook_path(tmp):
     check("NotebookEdit 的 notebook_path 也能识别", "AGENTS.md" in ctx(r), r.stdout + r.stderr)
 
 
-ALL = [t_scope, t_migrations, t_migration_dir_from_config, t_plan, t_lanes,
+ALL = [t_scope_parallel, t_scope_merge, t_migration_formats, t_lanes_hook, t_scope, t_migrations, t_migration_dir_from_config, t_plan, t_lanes, t_lanes_retirement, t_lanes_worktrees,
        t_hook_bad_input_is_silent, t_session_start_injects_ledger, t_session_start_outside_kit_project,
        t_kernel_edit_warns_once_per_session, t_codex_apply_patch_paths, t_check_after_edit,
        t_subagent_stop_reminds_once, t_session_start_lanes_first, t_lane_worktree_edit,

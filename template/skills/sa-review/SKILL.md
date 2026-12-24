@@ -25,12 +25,14 @@ description: Use when SA reviews requirement documents (technical opinion), spec
 
 ## 三、与并行编排对账
 
-评 spec + plan 时，核本线的改动路径、迁移数量、共享文件与并行编排的归属一致（`docs/rules/并行线.md`「二」）；越界按实际影响定级。
+评开线工作项的 spec + plan 时，核本线的改动路径、迁移数量、共享文件与并行编排的归属一致（`docs/rules/并行线.md`「二」）；越界按实际影响定级。
 
 ## 四、spec+plan 与回报的核对
 
 - 评 spec + plan 时，核测试落点，以及每个任务的「覆盖」「依赖」两个字段（`docs/rules/派活与交付.md`「三」）。测试落点的意见与其他意见一样是建议级。
-- 收回报时，核实际改动是否全部落在派活单的可写范围内、没碰禁写范围（`docs/rules/派活与交付.md`「二」）。可以用 `python3 skills/team-check/team-check.py scope --base <起点> --commits <提交…> --allow <可写…> [--deny <禁写…>]`。
+- 收回报时，核实际改动是否全部落在派活单的可写范围内、没碰禁写范围（`docs/rules/派活与交付.md`「二」）。可以用 `python3 skills/team-check/team-check.py scope --base <本次派活前提交> --commits <本次提交…> [--accounted <其他已核提交…>] --allow <可写…> [--deny <禁写…>]`。
+
+合并预检另对整条线检查，两个范围及提交归属见 `skills/team-check/SKILL.md`「一」。
 
 ## 五、评审与勘误
 

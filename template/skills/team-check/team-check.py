@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""SA 手动运行的检查命令（只读）。用法见同目录 SKILL.md。
+"""SA 手动运行的检查命令（不改工作树）。用法见同目录 SKILL.md。
 
 退出码：0 通过 / 1 有问题 / 2 判不了（判不了 ≠ 通过）。
 """
 import argparse
 import os
 import sys
+import subprocess
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checks  # noqa: E402
@@ -21,11 +22,12 @@ def _repo(args):
 
 def cmd_scope(args):
     repo = _repo(args)
-    for c in [args.base, *args.commits]:
-        if not checks.commit_exists(repo, c):
-            print(f"[team-check] 判不了：提交不存在 {c}")
-            sys.exit(2)
-    paths = checks.changed_paths(repo, args.commits)
+    if args.lane_head:
+        if args.accounted:
+            raise ValueError("整线检查不能排除提交")
+        paths = checks.lane_paths(repo, args.base, args.lane_head)
+    else:
+        paths = checks.changed_paths(repo, args.base, args.commits, args.accounted)
     bad = checks.out_of_scope(paths, args.allow, args.deny)
     if bad:
         print(f"[team-check] {len(bad)} 个路径越界（共改动 {len(paths)} 个）：")
@@ -41,30 +43,17 @@ def cmd_migrations(args):
     if not rel:
         print(f"[team-check] 判不了：没给 --dir，{checks.CONFIG_DOC} 里也没有「数据库迁移」一行")
         sys.exit(2)
-    if args.refs:
-        try:
-            dupes = checks.flyway_dupes_across(repo, rel, args.refs)
-        except ValueError as e:
-            print(f"[team-check] 判不了：{e}")
-            sys.exit(2)
-        if dupes:
-            print(f"[team-check] {' + '.join(args.refs)} 合在一起，{rel} 有重复的迁移版本号：")
-            for v, names in sorted(dupes.items()):
-                print(f"  V{v}: {', '.join(names)}")
-            sys.exit(1)
-        print(f"[team-check] {' + '.join(args.refs)} 合在一起，{rel} 迁移版本号无重复")
-        return
-    path = os.path.join(repo, rel)
-    if not os.path.isdir(path):
-        print(f"[team-check] 判不了：迁移目录不存在 {rel}")
-        sys.exit(2)
-    dupes = checks.flyway_dupes(path)
+    dupes, unknown, found = checks.migration_dupes(repo, rel, args.refs)
+    if unknown:
+        print("[team-check] 未识别的迁移文件，请用工程迁移工具核对：" + "、".join(unknown))
     if dupes:
         print(f"[team-check] {rel} 有重复的迁移版本号：")
         for v, names in sorted(dupes.items()):
             print(f"  V{v}: {', '.join(names)}")
         sys.exit(1)
-    print(f"[team-check] {rel} 迁移版本号无重复")
+    if unknown or not found:
+        raise ValueError(f"{rel} 未能完整识别 Flyway 版本，须用工程迁移工具核验")
+    print(f"[team-check] {rel} Flyway 迁移版本号无重复")
 
 
 def cmd_plan(args):
@@ -92,16 +81,16 @@ def cmd_lanes(args):
         print(f"[team-check] 判不了：{e}")
         sys.exit(2)
     if extra:
-        print("[team-check] 多出（有分支或工作树，未收口工作项里没登记）：")
+        print("[team-check] 多出（有分支或工作树，无仍有效的登记）：")
         for x in extra:
             print(f"  {x}")
     if missing:
-        print("[team-check] 缺失（未收口工作项登记了，分支和工作树都不在）：")
+        print("[team-check] 缺失或不符（分支、工作树或集成自测提交）：")
         for x in missing:
             print(f"  {x}")
     if extra or missing:
         sys.exit(1)
-    print("[team-check] 工作树与账本登记的线一致")
+    print("[team-check] 分支、工作树与开发线登记一致")
 
 
 def main():
@@ -110,7 +99,10 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("scope", help="核对提交改动是否越出可写范围")
     s.add_argument("--base", required=True)
-    s.add_argument("--commits", nargs="+", required=True)
+    mode = s.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--commits", nargs="+", help="派活提交，最后一个为交付头")
+    mode.add_argument("--lane-head", help="整线预检，--base 指定集成提交")
+    s.add_argument("--accounted", nargs="+", default=[], help="已核属其他派活的提交，仅限 --commits")
     s.add_argument("--allow", nargs="+", required=True)
     s.add_argument("--deny", nargs="*", default=[])
     m = sub.add_parser("migrations", help="Flyway 迁移版本号是否重复")
@@ -121,7 +113,11 @@ def main():
     p.add_argument("file")
     sub.add_parser("lanes", help="工作树与账本登记的线是否一致")
     args = ap.parse_args()
-    {"scope": cmd_scope, "migrations": cmd_migrations, "plan": cmd_plan, "lanes": cmd_lanes}[args.cmd](args)
+    try:
+        {"scope": cmd_scope, "migrations": cmd_migrations, "plan": cmd_plan, "lanes": cmd_lanes}[args.cmd](args)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        print(f"[team-check] 判不了：{error}")
+        sys.exit(2)
 
 
 if __name__ == "__main__":

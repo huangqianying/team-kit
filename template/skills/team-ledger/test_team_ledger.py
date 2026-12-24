@@ -231,6 +231,7 @@ def t_owner_via_to(tmp):
     append(env, role="sa", item="已交接的", status="交接", to="owner", note="终态")
     r = run(env, "owner")
     check("待评审 --to owner 进待裁决清单", r.returncode == 1 and "等验收的" in r.stdout, out(r)[:200])
+    check("owner 展示验收说明", "请负责人验收" in r.stdout, out(r))
     check("--to 其他角色的不进", "交给SE的" not in r.stdout, out(r)[:200])
     check("终态（交接）的不进", "已交接的" not in r.stdout, out(r)[:200])
 
@@ -365,7 +366,10 @@ def t_part_rows(tmp):
     append(env, role="ui", item="I5", part="图标", status="进行中")
     append(env, role="se", item="I5", status="完成")
     r = run(env, "stale", "--hours", "0")
-    check("主线「完成」：整项收口，没人回来置终态的子产物行一并折叠",
+    check("SE 主线完成不折叠别人的子产物", r.returncode == 1 and "I5/图标" in out(r), out(r))
+    append(env, role="sa", item="I5", status="完成")
+    r = run(env, "stale", "--hours", "0")
+    check("SA 主线「完成」：整项收口，没人回来置终态的子产物行一并折叠",
           r.returncode == 0 and "已收口" in out(r), out(r))
 
 
@@ -464,11 +468,71 @@ def t_r3_only_dev_phase(tmp):
     check("R3 非 dev 派活不要求 --base", r.returncode == 0, out(r))
 
 
-def t_r3_per_part(tmp):
-    env, a, _ = _repo(tmp)
-    append(env, role="sa", item="w", status="交接", to="se", phase="dev", base=a[:8], note="主线")
-    r = append(env, role="sa", item="w", part="b", status="交接", to="se", phase="dev", note="b 线")
-    check("R3 子产物各自记起点：b 无 --base → 拒", r.returncode != 0 and "--base" in out(r), out(r))
+def t_r3_item_base(tmp):
+    env, a, b = _repo(tmp)
+    dev = dict(role="sa", item="w", status="交接", to="se", phase="dev")
+    r = append(env, **dev, part="api")
+    check("子任务先开工也须给起点", r.returncode != 0 and "R3" in out(r), out(r))
+    append(env, **dev, base=a[:8])
+    r = append(env, **dev, part="api")
+    check("子任务继承主线起点", r.returncode == 0 and
+          events(env["TEAM_LEDGER_DIR"])[-1].get("base") == a[:8], out(r))
+    r = append(env, **dev, part="ui", base=a)
+    check("同一提交的长短写法相容", r.returncode == 0, out(r))
+    r = append(env, **dev, part="api", base=b)
+    check("子任务不能换起点", r.returncode != 0 and "R3" in out(r), out(r))
+    append(env, role="se", item="w", part="other", status="进行中")
+    r = run(env, "stale", "--hours", "0")
+    check("未单独记起点的子产物也显示工作项起点", "w/other" in out(r) and a[:8] in out(r), out(r))
+
+    dev["item"] = "parallel"
+    with ThreadPoolExecutor(2) as pool:
+        calls = [pool.submit(append, env, **dev, part=part, base=sha) for part, sha in (("p", a), ("q", b))]
+        results = [call.result() for call in calls]
+    check("并发首派只有一个起点能落账", sum(r.returncode == 0 for r in results) == 1
+          and sum("R3" in out(r) for r in results) == 1, str(results))
+    r = append(env, **dev)
+    check("主线沿用先开的子任务起点", r.returncode == 0, out(r))
+
+
+def t_lifecycle(tmp):
+    env, a, b = _repo(tmp)
+    dev = dict(role="sa", item="X", status="交接", to="se", phase="dev")
+    append(env, **dev, base=a, version="v1")
+    append(env, role="sa", item="X", status="阻塞", blocker_role="owner", blocker="待验收", version="v1")
+    append(env, role="se", item="X", part="backend", status="进行中", version="v1")
+    append(env, role="qa", item="X", status="完成", note=a, version="v1")
+    r = run(env, "owner")
+    check("QA 交付仍保留待验收项", r.returncode == 1 and "待验收" in out(r), out(r))
+    r = append(env, **dev, base=b, version="v2")
+    check("另一版本同名项可指定新起点", r.returncode == 0, out(r))
+    append(env, role="se", item="X", part="backend", status="进行中", version="v2")
+    r = run(env, "stale", "--hours", "0")
+    check("版本间不覆盖状态或起点", out(r).count("X/backend") == 2 and
+          a[:8] in out(r) and b[:8] in out(r), out(r))
+    append(env, role="sa", item="X", status="完成", version="v1")
+    r = append(env, **dev, version="v1")
+    check("重开须重新指定开发起点", r.returncode != 0 and "R3" in out(r), out(r))
+    r = append(env, **dev, base=b, version="v1")
+    check("收口后可用新起点", r.returncode == 0, out(r))
+    r = run(env, "stale", "--hours", "0")
+    check("不恢复旧行且保留其他版本", "X/backend [v1]" not in out(r) and "X/backend [v2]" in out(r), out(r))
+
+
+def t_legacy_bases(tmp):
+    env, a, b = _repo(tmp)
+    led = env["TEAM_LEDGER_DIR"]
+    dev = dict(role="sa", item="old", status="交接", to="se", phase="dev", version="v1")
+    with open(os.path.join(led, "ledger.jsonl"), "w") as f:
+        for part, sha in [("api", a), ("ui", b)]:
+            f.write(json.dumps(dict(dev, part=part, base=sha)) + "\n")
+    for part, sha in [("ui", b), ("api", a)]:
+        r = append(env, **dev, part=part)
+        check("旧分工继承各自起点 " + part, r.returncode == 0 and events(led)[-1]["base"] == sha, out(r))
+    r = append(env, **dev, part="new")
+    check("多起点新任务不得静默选第一个", r.returncode == 1 and "多" in out(r), out(r))
+    r = append(env, **dev, part="new", base=b)
+    check("可明确选择已核实的存量起点", r.returncode == 0, out(r))
 
 
 def t_commit_on_lane_branch_counts(tmp):
@@ -538,7 +602,7 @@ ALL = [t_append, t_version_missing, t_reject, t_successor_required, t_owner_succ
        t_handoff_does_not_fold, t_complete_still_folds, t_part_rows, t_part_owner_and_validation,
        t_r1_review_needs_commit_and_path, t_r1_sa_exempt, t_r2_done_needs_commit,
        t_r2_no_commit_blank_rejected, t_r3_dev_dispatch_needs_base, t_r3_only_dev_phase,
-       t_r3_per_part, t_commit_on_lane_branch_counts, t_commit_check_unjudgeable_warns,
+       t_r3_item_base, t_lifecycle, t_legacy_bases, t_commit_on_lane_branch_counts, t_commit_check_unjudgeable_warns,
        t_stale_shows_base, t_commit_checked_in_ledger_repo, t_r3_exempt_if_dev_dispatched_before,
        t_r2_error_hints_separator]
 

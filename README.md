@@ -8,7 +8,7 @@
 
 | 放哪 | 内容 |
 |---|---|
-| 内核（`template/`，清单见 `MANIFEST`） | `AGENTS.md`、`CLAUDE.md`、团队协作契约、双端协作与交接、UI 设计规范（通用规则）与演示页、四份角色、两端入口与配置、内核 skill、`.githooks/` 通用脚本 |
+| 内核（`template/`，清单见 `MANIFEST`） | `AGENTS.md`、`CLAUDE.md`、团队协作契约、双端协作与交接、[测试规范](template/docs/rules/测试规范.md)、UI 设计规范（通用规则）与演示页、四份角色、两端入口与配置、内核 skill、`.githooks/` 通用脚本 |
 | 工程配置 `docs/rules/工程配置.md` | 产品名、目录、命令、分支与发布、部署、项目规范、本工程补充规则（内核用「见工程配置「节名」」引用它） |
 | UI 规范本工程实例 `docs/rules/UI设计规范-本工程实例.md` | 本产品的 UI 取值（产品名、启用的登录方式、各身份顶栏件数、大屏与否等），按 UI 设计规范节号对应 |
 | 钩子配置 `.githooks/project.conf` | 本工程的测试路径、配置文件路径、业务标识符白名单等 |
@@ -39,9 +39,15 @@ bin/kit adopt /path/to/project [路径 …] [--force]
 
 工程里的内核文件有未提交改动时，`install` / `sync` 一律拒绝（`--allow-dirty` 明确放行）。工程里已有与内核同名、但 kit 从没接管过的文件（比如内核新增了一个文件，而工程里原本就有一份自己的）且内容不同时，也拒绝，先把本工程专属内容移走、通用改进收回 kit，再 `--force` 覆盖。
 
+## 既有工程升级并行规则
+
+`sync` 保留已有工程配置。对照[配置模板](profile/docs/rules/工程配置.md)补齐适用的集成分支、冒烟和迁移验证命令、用例分级、资源池、分片与覆盖率合并方式。尚未完成分级的套件沿用原全量入口。无法隔离或协调的任务串行运行。
+
+升级后核对 `team-ledger.py stale --hours 0`、`team-ledger.py owner`，开线工程另查 `team-check.py lanes`。只有 SA 不带子产物的完成事件才收口整项。历史中仅由其他角色结束的工作项可能重新显示，须核对真实交付和验收状态后由 SA 处理，保留原版本和账本历史。
+
 ## 改内核的流程
 
-1. 在 kit 的 `template/` 里改，跑 `python3 bin/test_kit.py`、`python3 template/skills/team-ledger/test_team_ledger.py`、`bash template/.githooks/tests/hooks.test.sh`。
+1. 在 kit 的 `template/` 里改，运行下方「测试」中的四组自测。
 2. 在 kit 提交，打版本标签（见下），推送提交与标签。
 3. 对每个工程 `bin/kit sync <工程>`，在工程里**带路径**提交（`sync` 会打印现成的 `git commit -m "…" -- <路径>` 命令；同一工作树里可能有别人暂存的改动，不带路径会一并提交走）。
 4. `bin/kit check <工程>` 退出 0。

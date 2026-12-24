@@ -15,7 +15,6 @@ import re
 import shlex
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -34,20 +33,11 @@ def emit(event, text):
         return
     if event == "SubagentStop":
         # 两个宿主都认 decision=block + reason：子代理带着 reason 再走一轮（落账、回报）。
-        # 不是拦截用户操作；stop_hook_active 与开始时间文件保证只提醒一次（附录 A 冒烟）。
+        # 不是拦截用户操作；stop_hook_active 与事件偏移文件保证只提醒一次（附录 A 冒烟）。
         print(json.dumps({"decision": "block", "reason": text}, ensure_ascii=False))
         return
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}},
                      ensure_ascii=False))
-
-
-def ledger_now():
-    """与 team-ledger.py 的 ts 同格式同时区（TEAM_LEDGER_UTC_OFFSET，默认 +8），便于字符串比较。"""
-    try:
-        off = float(os.environ.get("TEAM_LEDGER_UTC_OFFSET", "8"))
-    except ValueError:
-        off = 8.0
-    return datetime.now(timezone(timedelta(hours=off))).strftime("%Y-%m-%d %H:%M")
 
 
 def kernel_files(root):
@@ -105,7 +95,7 @@ def owner_compact(text):
     lines = [l for l in text.splitlines() if l.strip()]
     if not lines:
         return ""
-    items = [l for l in lines[1:] if not l.lstrip().startswith("卡点：")]
+    items = [l for l in lines[1:] if not l.lstrip().startswith(("卡点：", "说明："))]
     title = lines[0].rstrip("：:") + "（每项一行、最新在前；卡点见 team-ledger.py owner）："
     return "\n".join([title] + items[::-1])
 
@@ -116,12 +106,15 @@ def session_start(root, led, payload):
         return ""
     parts = ["团队账本当前态（会话开始时由钩子自动读取，仅供参考；以 team-ledger.py 实时输出为准）："]
     try:
-        extra, _ = checks.lanes(root, checks.read_events(led))
-    except (ValueError, OSError, subprocess.SubprocessError):
-        extra = []
+        extra, missing = checks.lanes(root, checks.read_events(led))
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        parts.append(f"开发线巡检判不了，请用 team-check.py lanes 复核：{exc}")
+        extra, missing = [], []
     if extra:                    # 最需要提醒的放最前面，不被截断
         parts.append("有工作树或分支、但未收口工作项里没登记的线：" + "、".join(extra)
-                     + "（docs/rules/并行线.md「三」：开线要落账写分支名）")
+                     + "（docs/rules/并行线.md「三」：开线要登记分支和路径）")
+    if missing:
+        parts.append("开发线缺失或不符：" + "、".join(missing) + "（用 team-check.py lanes 复核）")
     rc, owner = run_ledger(root, "owner")
     if rc != 0 and owner:
         parts += head(owner_compact(owner), 10)
@@ -221,7 +214,8 @@ def post_tool_use_in_root(root, paths, payload):
 def subagent_start(led, payload):
     if payload.get("agent_type") in ROLES and payload.get("agent_id"):
         with open(os.path.join(state_dir(led, "agents"), safe_name(payload["agent_id"])), "w") as f:
-            f.write(ledger_now())
+            import checks
+            f.write(str(len(checks.read_events(led))))
     return ""
 
 
@@ -238,7 +232,9 @@ def subagent_stop(led, payload):
     if payload.get("stop_hook_active"):
         return ""
     import checks
-    logged = any(e.get("role") == role and str(e.get("ts", "")) >= started for e in checks.read_events(led))
+    events = checks.read_events(led)
+    # 旧版的分钟时间戳无法定位事件，升级时保守提醒一次。
+    logged = started.isdigit() and any(e.get("role") == role for e in events[int(started):])
     if logged:
         return ""
     return ("本次还没有落账。请按 skills/team-ledger/SKILL.md 落账，"
