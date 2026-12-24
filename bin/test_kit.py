@@ -213,6 +213,25 @@ def _lines_with(text, token):
     return [l for l in text.splitlines() if token in l]
 
 
+def t_regression_scope_references():
+    def rules(name):
+        path = os.path.join(kit.TEMPLATE, "docs/rules", name + ".md")
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    testing = rules("测试规范")
+    scope = _section(testing, "## 三、")
+    ok(all(term in scope for term in ("增量测试", "分档全量回归", "验证对照基线", "受影响的调用方",
+                                      "首次组合", "证据", "实际合并提交", "P0+P1+P2")),
+       "测试规范「三」统一定义增量选例、证据复用与整套回归")
+    lanes = _section(rules("并行线"), "## 五、")
+    for step in ("5. **集成自测**", "修复线合入前"):
+        ok(any("《测试规范》「三」" in line for line in _lines_with(lanes, step)),
+           f"并行线「五」的「{step}」引用统一测试范围")
+    ok("增量测试" in _section(testing, "## 五、") and "增量测试" in _section(rules("派活与交付"), "## 四、"),
+       "增量测试纳入运行记录和结论汇总")
+
+
 def t_diff_impact_referenced():
     rd = lambda rel: open(os.path.join(kit.TEMPLATE, rel), encoding="utf-8").read()
     c = _section(rd("docs/rules/团队协作契约.md"), "### 2.1", "\n### ")
