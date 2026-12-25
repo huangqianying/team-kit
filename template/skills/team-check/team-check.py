@@ -112,8 +112,14 @@ def main():
     p = sub.add_parser("plan", help="迭代规划是否有并行编排")
     p.add_argument("file")
     sub.add_parser("lanes", help="工作树与账本登记的线是否一致")
+    r = sub.add_parser("regression", help="按候选核对回归清单、门禁与证据")
+    r.add_argument("file", help="工程导出的 JSON 清单")
+    r.add_argument("--previous", action="append", default=[], help="同批次中间候选的清单，可重复")
     args = ap.parse_args()
     try:
+        if args.cmd == "regression":
+            import regression
+            sys.exit(regression.run(args.file, args.previous))
         {"scope": cmd_scope, "migrations": cmd_migrations, "plan": cmd_plan, "lanes": cmd_lanes}[args.cmd](args)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"[team-check] 判不了：{error}")

@@ -1,5 +1,6 @@
 ---
 name: ui
+model: opus
 description: 需求设计阶段及迭代内按需补充的 Web UI 原型开发时调用；产品前端开发交给 SE。
 tools: Read, Grep, Glob, Bash, Write, Edit
 ---

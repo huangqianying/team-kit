@@ -2,6 +2,7 @@
 """bin/kit 的判据。运行：python3 bin/test_kit.py（全部在临时目录里建 git 仓库，不碰任何真实工程）。"""
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -157,6 +158,24 @@ def t_hooks_wired():
     ok(".codex/hooks.json" in kit.kernel_files()[0], ".codex/hooks.json 在内核清单里")
 
 
+def t_role_models():
+    files, _ = kit.kernel_files()
+    for role in ("pm", "ui", "se", "qa"):
+        codex = f".codex/agents/{role}.toml"
+        claude = f".claude/agents/{role}.md"
+        ok(codex in files and claude in files, f"{role} 双端入口纳入同步")
+        with open(os.path.join(kit.TEMPLATE, codex), encoding="utf-8") as f:
+            config = f.read().split("developer_instructions", 1)[0]
+        for key in ("model", "model_reasoning_effort"):
+            values = re.findall(rf'^{key} *= *"([^"]+)" *$', config, re.M)
+            ok(len(values) == 1 and values[0].strip() not in ("", "inherit"),
+               f"Codex {role} 显式指定 {key}")
+        with open(os.path.join(kit.TEMPLATE, claude), encoding="utf-8") as f:
+            header = f.read().split("---", 2)
+        models = re.findall(r"^model: +([\w.-]+) *$", header[1], re.M) if len(header) == 3 else []
+        ok(len(models) == 1 and models[0] != "inherit", f"Claude Code {role} 显式指定 model")
+
+
 def t_dispatch_rule_referenced():
     need = ["docs/rules/团队协作契约.md", "docs/rules/双端协作与交接.md",
             "docs/rules/roles/pm.md", "docs/rules/roles/ui.md",
@@ -280,6 +299,48 @@ def t_refuses_dirty_kernel_paths():
     rc, _ = run("sync", d, "--force", "--allow-dirty")
     ok(rc == 0, "--allow-dirty 明确放行")
     shutil.rmtree(d)
+
+
+def t_regression_profile_upgrade():
+    """AC9：同一回放数据在新装、旧配置升级后都能核对。"""
+    import json
+    from pathlib import Path
+
+    results = []
+    for old in (False, True):
+        d = new_repo()
+        try:
+            profile = Path(d, kit.PROFILE_DOC)
+            source = Path(kit.PROFILE, kit.PROFILE_DOC).read_text(encoding="utf-8")
+            start, end = source.index("### 验证门禁与选跑能力"), source.index("## 并行线")
+            if old:
+                profile.parent.mkdir(parents=True)
+                original = source[:start] + "本工程沿用 verify 全量入口\n\n" + source[end:]
+                profile.write_text(original, encoding="utf-8")
+                commit_all(d)
+            rc, _ = run("sync" if old else "install", d)
+            ok(rc == 0, "AC9 同步旧工程" if old else "AC9 安装新工程")
+            content = profile.read_text(encoding="utf-8")
+            if old:
+                ok(content == original, "AC9 旧工程保留原配置及命令")
+            else:
+                ok("### 验证门禁与选跑能力" in content, "AC9 新工程有门禁模板")
+                blank = next(line for line in source.splitlines() if line.startswith("| <门禁名称>"))
+                filled = "| 契约 | 每次合入 | verify | 整套 | 退出 0 | log | verify | 未核 |"
+                ok(kit.profile_has_gates(source.replace(blank, filled)), "AC9 完整登记可识别")
+                ok(not kit.profile_has_gates(source.replace(blank, filled.replace("log", ""))),
+                   "AC9 缺证据位置提示能力缺口")
+            errors, warns = kit.check(d, quiet=True)
+            ok(not errors and kit.GATE_WARN in warns, "AC9 缺登记或未填只提示，保留原入口")
+            folder = "skills/team-check/"
+            result = subprocess.run([sys.executable, "-B", folder + "team-check.py", "regression",
+                                     folder + "regression-example.json"], cwd=d, text=True, capture_output=True)
+            ok(result.returncode == 0, "AC9 已安装的样例可执行")
+            results.append(json.loads(result.stdout))
+        finally:
+            shutil.rmtree(d)
+    ok(results[0] == results[1] and results[0]["counts"]["covered"] == 4,
+       "AC9 两种工程回放同一组合候选的覆盖、命令耗时与门禁一致")
 
 
 def t_profile_not_overwritten():

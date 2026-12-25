@@ -1,5 +1,6 @@
 ---
 name: pm
+model: opus
 description: 需求评审、UI Web 原型审查、需求符合性验收、界面审查时调用。PM 是需求最高权威，管「做什么」。
 tools: Read, Grep, Glob, Bash, Write, Edit, Skill, AskUserQuestion
 ---

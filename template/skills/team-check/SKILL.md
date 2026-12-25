@@ -1,6 +1,6 @@
 ---
 name: team-check
-description: Use when SA checks a returned report for out-of-scope edits, duplicate Flyway migration versions before merging a lane, whether an iteration plan has its 并行编排 section, or whether worktrees match the lanes registered in the ledger. Also documents the advisory runtime hooks (session start, file edits, subagent stop) that run on Claude Code and Codex.
+description: Use when SA reconciles regression evidence, test coverage and gates, or checks a returned report for out-of-scope edits, duplicate Flyway migration versions before merging a lane, whether an iteration plan has its 并行编排 section, or whether worktrees match the lanes registered in the ledger. Also documents the advisory runtime hooks (session start, file edits, subagent stop) that run on Claude Code and Codex.
 ---
 
 # team-check：检查命令与运行时钩子
@@ -15,6 +15,7 @@ python3 skills/team-check/team-check.py scope --base <集成提交> --lane-head 
 python3 skills/team-check/team-check.py migrations [--dir <迁移目录>] [--refs <集成分支> lane/<短名>]
 python3 skills/team-check/team-check.py plan <迭代规划文件>
 python3 skills/team-check/team-check.py lanes
+python3 skills/team-check/team-check.py regression <清单.json>
 ```
 
 | 命令 | 什么时候用 | 看什么 |
@@ -22,6 +23,7 @@ python3 skills/team-check/team-check.py lanes
 | `scope` | 收回报、合入预检 | 派活按指定提交核对，整线按模拟合并结果相对集成提交的净变化核对。禁写优先。普通路径匹配文件或整个子树，通配符只匹配单个路径段，递归授权用目录路径。 |
 | `migrations` | 定号后、合入前 | 检查 Flyway 版本 SQL，支持 `V1__x.sql`、`V1.2__x.sql`、`V1_2__x.sql`，按数字段归一判重。给 `--refs <集成提交> <线头>` 跨分支查，缺省检查工作目录。目录默认读工程配置「目录」表的「数据库迁移」一行。 |
 | `plan` | 开线工程评迭代规划或巡检 | 检查「并行编排」标题及「线的划分」「合入顺序」关键字。开工和合入条件由 SA 按《并行线》「二」「五」核对。 |
+| `regression` | 合入、交付或发布核证 | 按角色、套件、用例、配置核对门禁与覆盖差集。只读 JSON，不执行工程命令，退出 0 仅说明给定清单对账一致。见[输入约定与样例](regression.md)。 |
 | `lanes` | 巡检、恢复会话 | 按《并行线》「三」的 SA 登记和退役记录，分别核对本地分支、工作树和登记路径。原工作树临时检出合并提交时按「五」核验。列出多出、缺失或不符项。 |
 
 旧式 SA 登记 `开线 lane/x`、`登记 lane/x` 仍可按分支关联。原工作树 detached 时须能按合并提交第二父和集成历史唯一匹配，否则补记路径。优先读主工作树工程配置「分支与发布」的集成分支，未配置则核对主工作树 HEAD。重复登记和其他异常同时报告。普通引用不登记。允许列表、反引号及退役行末括号说明，纠错时 SA 可在原工作项重新明确登记同一条线。

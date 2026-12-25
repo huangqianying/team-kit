@@ -1,5 +1,6 @@
 ---
 name: se
+model: opus
 description: 写 spec、写 plan、编码、修 bug、研发自测试、判系统设计可实现性时调用。
 tools: Read, Grep, Glob, Bash, Write, Edit, NotebookEdit
 ---

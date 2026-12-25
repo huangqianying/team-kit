@@ -130,6 +130,26 @@ def profile_spec_table_has_when(text):
     return False
 
 
+GATE_WARN = "工程配置「命令」缺完整门禁与选跑能力登记，沿用可核证的原入口，不能假定可拆分"
+
+
+def profile_has_gates(text):
+    """只检查登记结构。门禁能否独立取得证据仍需工程实测。"""
+    columns = ("门禁", "生效时点", "执行入口", "选跑能力", "通过判据", "证据位置", "无法单跑时", "拆分核证")
+    section = text.split("\n## 命令\n", 1)[-1].split("\n## ", 1)[0]
+    heading = "### 验证门禁与选跑能力"
+    if heading not in section:
+        return False
+    table = section.split(heading, 1)[1].split("\n### ", 1)[0]
+    rows = [[c.strip() for c in line.strip().strip("|").split("|")]
+            for line in table.splitlines() if line.strip().startswith("|")]
+    if len(rows) < 3 or not set(columns).issubset(rows[0]):
+        return False
+    indexes = [rows[0].index(name) for name in columns]
+    return all(i < len(row) and row[i] and not row[i].startswith("<")
+               for row in rows[2:] for i in indexes)
+
+
 def check(project, quiet=False):
     errors, warns = [], []
     files, dirs = kernel_files()
@@ -167,6 +187,8 @@ def check(project, quiet=False):
                 errors.append(f"工程配置 缺节「{s[3:]}」（节名是内核引用的锚点）")
         if not profile_spec_table_has_when(text):
             warns.append(WHEN_COL_WARN)
+        if not profile_has_gates(text):
+            warns.append(GATE_WARN)
         if "<例" in text or "<…>" in text:
             warns.append(f"工程配置 {PROFILE_DOC} 仍有未填的模板占位")
     # 其余工程专属文件：模板里整行是 <…> 的占位，原样留在工程里 ⇒ 还没填

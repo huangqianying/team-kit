@@ -1,0 +1,37 @@
+{
+  "batch": "B1",
+  "stage": "final",
+  "base": "R0",
+  "candidate": "M2",
+  "reason": "两轮共同交付，常规发布，新增导出与审批交叉路径",
+  "tiers": {"se": "P0+P1", "qa": "delta"},
+  "risks": [],
+  "carry_in": ["coverage"],
+  "gates": [
+    {"id":"build", "when":"merge", "candidate":"M2", "status":"pass", "evidence":"M2/build"},
+    {"id":"smoke", "when":"merge", "candidate":"M2", "status":"pass", "evidence":"M2/smoke"},
+    {"id":"coverage", "when":"final", "candidate":"M2", "status":"pass", "evidence":"M2/full#coverage"}
+  ],
+  "cases": [
+    {"key":["se","core","submit","default"], "level":"P0"},
+    {"key":["se","core","retry","default"], "level":"P1"},
+    {"key":["se","core","export","csv"], "level":"P2", "required":true},
+    {"key":["qa","flows","approve-export","owner"], "level":"P1", "cross":true}
+  ],
+  "reuse": [
+    {"key":["se","core","retry","default"], "candidate":"M1", "target":"M2",
+     "status":"pass", "evidence":"M1/tests#retry", "inputs":"unaffected", "basis":"M2/diff#retry"}
+  ],
+  "runs": [
+    {"key":["se","core","submit","default"], "candidate":"M2", "status":"pass", "evidence":"M2/tests#submit"},
+    {"key":["se","core","export","csv"], "candidate":"M2", "status":"pass", "evidence":"M2/tests#export"},
+    {"key":["qa","flows","approve-export","owner"], "candidate":"M2", "status":"pass", "evidence":"M2/qa#approve-export"}
+  ],
+  "wall_s": 30,
+  "commands": [
+    {"command":"build", "scope":"candidate", "reason":"实际合入", "queue_s":0, "run_s":3},
+    {"command":"smoke", "scope":"entry", "reason":"每次合入", "queue_s":0, "run_s":1},
+    {"command":"verify-selected", "scope":"se + qa", "reason":"按各自清单独立执行", "queue_s":0, "run_s":4},
+    {"command":"check-coverage", "scope":"global", "full_gate":true, "reason":"接回第一轮全局覆盖率门禁", "queue_s":2, "run_s":20}
+  ]
+}

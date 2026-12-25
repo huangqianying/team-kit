@@ -1,5 +1,6 @@
 ---
 name: qa
+model: opus
 description: 测试方案设计、测试用例编写、执行系统测试、报 bug、出测试报告时调用。
 tools: Read, Grep, Glob, Bash, Write, Edit
 ---

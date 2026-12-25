@@ -576,7 +576,247 @@ def t_notebook_path(tmp):
     check("NotebookEdit 的 notebook_path 也能识别", "AGENTS.md" in ctx(r), r.stdout + r.stderr)
 
 
-ALL = [t_scope_parallel, t_scope_merge, t_migration_formats, t_lanes_hook, t_scope, t_migrations, t_migration_dir_from_config, t_plan, t_lanes, t_lanes_retirement, t_lanes_worktrees,
+def t_regression(tmp):
+    """以公开 CLI 回放同批次的门禁、覆盖与历史判据。"""
+    from copy import deepcopy
+
+    with open(os.path.join(HERE, "regression-example.json"), encoding="utf-8") as f:
+        final = json.load(f)
+
+    def replay(doc, rc, previous=None):
+        def save(name, data):
+            with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            return name
+        args = ["regression", save("check.json", doc)]
+        if previous:
+            args += ["--previous", save("prior.json", previous)]
+        r = run(args, tmp)
+        check(f"regression {doc['stage']} 返回 {rc}", r.returncode == rc, out(r)[:300])
+        return json.loads(r.stdout) if rc != 2 else {}
+
+    first = deepcopy(final)
+    first.update(stage="intermediate", base="M0", candidate="M1", tiers={"se": "delta"},
+                 carry_in=[], cases=[dict(first["cases"][0], required=True)],
+                 runs=[dict(first["runs"][0], candidate="M1", evidence="M1/submit")],
+                 reuse=[], commands=first["commands"][:-1], wall_s=12, reason="两轮共同交付，范围明确")
+    for gate in first["gates"][:2]:
+        gate.update(candidate="M1", evidence="M1/" + gate["id"])
+    first["gates"][2] = dict(id="coverage", when="final", defer=True, to="M2", due="部署前",
+                             capability="split-report#1")
+    a, b = replay(first, 0), replay(final, 0, first)
+    release = deepcopy(final)
+    release.update(stage="release", commands=[], wall_s=0)
+    release["reuse"] += [dict(r, target="M2", inputs="same", basis="tree#1") for r in release["runs"]]
+    release["runs"] = []
+    c = replay(release, 0)
+    check("AC1 两轮各自构建冒烟，覆盖率集中执行一次，发布复用", a["gates"]["passed"] == ["build", "smoke"]
+          and a["gates"]["deferred"][0]["id"] == "coverage" and "coverage" in b["gates"]["passed"]
+          and b["command_counts"]["check-coverage"] == 1 and not c["commands"]
+          and [r["full_gate_count"] for r in (a, b, c)] == [0, 1, 0]
+          and c["counts"]["reused"] == 4 and c["counts"]["runs"] == 0)
+    docs = deepcopy(release)
+    docs.update(candidate="M3", tested_candidate="M2", comparison="M2..M3#docs-only")
+    for proof in docs["gates"] + docs["reuse"]:
+        proof.update(target="M3", inputs="same", basis="M2..M3#inputs")
+    check("AC1 纯文档提交保留交叉用例证据", replay(docs, 0)["counts"]["reused"] == 4)
+    docs["risks"] = ["full"]
+    check("AC1 整套不能混入更早的普通收据", replay(docs, 1)["counts"]["missing"] == 1)
+    docs["reuse"][0].update(candidate="M2", evidence="M2/full#retry")
+    checked = replay(docs, 0)
+    check("AC1 已测候选与发布树等价，无新增启动", checked["full_gate_count"] == 0
+          and len(checked["gates"]["passed"]) == 3 and checked["counts"]["covered"] == 4)
+    replay(dict(docs, comparison=""), 1)
+    replay(dict(docs, stage="final"), 1)
+    docs["cases"][0]["fresh"] = True
+    docs["gates"][0]["fresh"] = True
+    explicit = replay(docs, 1)
+    check("显式要求发布时实跑不能由历史证据抵扣", explicit["counts"]["missing"] == 1
+          and "build" not in explicit["gates"]["passed"])
+    original = deepcopy(first)
+    original["gates"][2] = dict(id="coverage", when="merge", candidate="M1",
+                                 status="pass", evidence="M1/full")
+    original.update(wall_s=32, commands=original["commands"] + [dict(command="check-coverage", scope="global",
+                                             reason="旧入口", queue_s=2, run_s=20, full_gate=True)])
+    old = replay(original, 0)
+    new = replay(first, 0)
+    check("AC9 固定样例对照命令、计时和最终覆盖；不推算并行墙钟",
+          old["full_gate_count"] + b["full_gate_count"] == 2
+          and new["full_gate_count"] + b["full_gate_count"] == 1
+          and old["wall_s"] == 32 and new["wall_s"] == 12 and b["wall_s"] == 30
+          and old["covered"] == new["covered"] and b["counts"]["covered"] == 4
+          and b["commands"][-1]["queue_s"] == 2 and b["commands"][-1]["run_s"] == 20)
+    for stage in ("delivery", "final"):
+        changed = deepcopy(first)
+        changed.update(stage=stage, tiers={"se": "P0"})
+        check("AC2 独立交付或取消后续轮，不能继续转交", replay(changed, 1)["issues"])
+        changed["gates"][2] = dict(id="coverage", when="final", candidate="M1",
+                                   status="pass", evidence="M1/full")
+        replay(changed, 0, first)
+    absent = deepcopy(final)
+    absent["gates"].pop()
+    absent["carry_in"] = []
+    check("AC2 遗漏整个承接行也能查出", "未接回" in str(replay(absent, 1, first)["issues"]))
+    for field in ("capability", "to", "due"):
+        bad = deepcopy(first)
+        del bad["gates"][2][field]
+        replay(bad, 1)
+    for risk in ("auth", "unknown", "runtime"):
+        high = deepcopy(first)
+        high.update(risks=[risk], tiers={"se": "delta", "qa": "delta"})
+        high["cases"] += [dict(key=["se","core","edge","default"], level="P2"),
+                          dict(key=["qa","flows","login","default"], level="P0"), final["cases"][-1]]
+        report = replay(high, 1)
+        check("AC3 整套 SE 及受影响 QA 必须实跑，门禁不可转交", not report["gates"]["deferred"]
+              and report["by_role"]["se"]["fresh"] == 2
+              and report["by_role"]["qa"]["fresh"] == (1 if risk == "unknown" else 2))
+    more = deepcopy(final)
+    extra = ["se","core","other","default"]
+    more["cases"].append(dict(key=extra, level="P2"))
+    more["runs"].append(dict(key=extra, candidate="M2", status="pass", evidence="M2/full#other",
+                             reason="架构门禁无法单跑"))
+    more["commands"] = [dict(command="verify", scope="full", reason="架构门禁无法单跑",
+                             queue_s=5, run_s=30)]
+    enlarged = replay(more, 0)
+    check("AC4 保留原档、额外执行及整套耗时", enlarged["extra"] == [extra]
+          and enlarged["plan"]["tiers"]["se"] == "P0+P1" and enlarged["commands"] == more["commands"])
+    del more["runs"][-1]["reason"]
+    replay(more, 1)
+
+    browser = deepcopy(final)
+    browser.update(tiers={"se":"P0+P1"}, cases=[], runs=[], reuse=[])
+    for i, level in enumerate(["P0"]*94 + ["P1"]*140 + ["P2"]*86 + ["new"]*3):
+        key = ["se","browser",str(i),"desktop"]
+        browser["cases"].append(dict(key=key, level=level, required=234 <= i < 246))
+        if i < 246 or i >= 320:
+            browser["runs"].append(dict(key=key, candidate="M2", status="pass", evidence=f"log#{i}"))
+    browser["runs"].append(dict(browser["runs"][0], kind="init", evidence="shard2#0"))
+    counts = replay(browser, 0)["counts"]
+    check("AC5 独立覆盖 249，实跑 250，未选 74，待分级 3",
+          [counts[k] for k in ("selected","covered","runs","unselected","ungraded","repeated")]
+          == [249,249,250,74,3,1], counts)
+
+    bad = deepcopy(final)
+    bad["runs"].insert(0, dict(bad["runs"][0], status="fail", evidence="first"))
+    bad["runs"][1]["kind"] = "retry"
+    bad["runs"][2]["status"] = "skip"
+    bad["reuse"][0]["inputs"] = "changed"
+    gaps = replay(bad, 1)
+    check("AC6 首败不被复跑覆盖，跳过和夹具变化仍有缺口", gaps["counts"]["failed"] == 1
+          and gaps["counts"]["missing"] == 2 and len(gaps["rejected_reuse"]) == 1
+          and gaps["statuses"] == {"pass":2, "fail":1, "skip":1})
+    history = deepcopy(final)
+    old = ["qa","flows","old","owner"]
+    history["cases"].append(dict(key=old, level="P1", history="pending"))
+    history["reuse"].append(dict(key=old, candidate="M0", status="pass", evidence="archive"))
+    check("AC7 仅有历史通过，适用性待核", replay(history, 1)["pending"] == [old])
+    history["cases"][-1].update(history="replaced", by=history["cases"][3]["key"], basis="same AC")
+    replay(history, 0)
+    history["runs"].pop()
+    check("AC7 替代缺新结果不可通过", replay(history, 1)["by_role"]["qa"]["missing"] == 1)
+    history["cases"][-1]["by"] = history["cases"][0]["key"]
+    replay(history, 2)
+    for source in (first, final):
+        replaced = deepcopy(source)
+        active = ["se", "core", "new-edge", "default"]
+        replaced["cases"] += [dict(key=["se","core","old-edge","default"], level="P2",
+                                   history="replaced", by=active, basis="mapping#result"),
+                              dict(key=active, level="P2")]
+        check("AC7 未命中档位的替代项不扩大范围", active in replay(replaced, 0)["unselected"])
+        replaced["cases"][-1]["required"] = True
+        check("替代项自身命中增量仍须验证", active in replay(replaced, 1)["missing"])
+    for risk in ("auth", "runtime"):
+        downgraded = deepcopy(final)
+        downgraded["risks"] = [risk]
+        downgraded["runs"].append(dict(key=final["cases"][1]["key"], candidate="M2",
+                                       evidence="M2/full#retry", status="pass"))
+        key = ["qa", "flows", "new-login", "owner"]
+        downgraded["cases"] += [dict(key=old, level="P0", history="replaced", by=key,
+                                     basis="same AC"), dict(key=key, level="P1")]
+        downgraded["reuse"] = [dict(final["reuse"][0], key=key)]
+        check("AC3 未经复核的 P0 降级不能绕过强制实跑", key in replay(downgraded, 1)["missing"])
+        downgraded["cases"][-2]["regrade"] = "review#updated-risk"
+        replay(downgraded, 0)
+        downgraded["cases"][-1]["level"] = "P0"
+        check("AC3 新项自身 P0 仍需实跑", key in replay(downgraded, 1)["missing"])
+    for index, value in ((0,"qa"), (1,"other"), (3,"other")):
+        other = deepcopy(final)
+        other["reuse"][0]["key"][index] = value
+        check("角色、套件与配置不可串用", replay(other, 1)["counts"]["missing"] == 1)
+    wrong = deepcopy(final)
+    wrong["runs"][0]["candidate"] = "M0"
+    replay(wrong, 1)
+    dup = deepcopy(final)
+    dup["runs"].append(dup["runs"][0])
+    replay(dup, 1)
+    dup["cases"].append(dup["cases"][0])
+    replay(dup, 2)
+    perf = deepcopy(final)
+    perf["risks"] = ["performance"]
+    check("AC8 触发但漏报专项不能算本次不要求", "performance" in str(replay(perf, 1)["issues"]))
+    perf["gates"].append(dict(id="performance", when="risk", trigger="NFR-query",
+                              candidate="M2", status="pass", evidence="M2/query",
+                              environment="bench", load="20 clients", metric="P95 15ms", threshold="20ms"))
+    check("AC8 普通发布无专项，查询 NFR 只触发性能", len(b["gates"]["not_required"]) == 2
+          and replay(perf, 0)["gates"]["not_required"] == ["stability"])
+    del perf["gates"][-1]["threshold"]
+    replay(perf, 1)
+    for state in ("blocked", "interrupted"):
+        stopped = deepcopy(final)
+        stopped["runs"][0]["status"] = state
+        check(f"{state} 不能抵扣", replay(stopped, 1)["counts"]["missing"] == 1)
+    forced = deepcopy(final)
+    forced["cases"][1]["fresh"] = True
+    check("当前强制项不能复用历史证据", replay(forced, 1)["counts"]["missing"] == 1)
+    mismatch = deepcopy(final)
+    mismatch["reuse"][0]["target"] = "different"
+    replay(mismatch, 1)
+    mismatch = deepcopy(final)
+    mismatch["gates"][0].update(candidate="M1", target="M2", basis="same", inputs="same")
+    check("合入时不能复用旧构建", "build" in str(replay(mismatch, 1)["issues"]))
+    mismatch = deepcopy(first)
+    mismatch["risks"] = ["migration"]
+    faults = str(replay(mismatch, 1)["issues"])
+    check("迁移与独立验证必须登记", "缺门禁 migration" in faults and "缺门禁 qa-migration" in faults)
+    for risk, name in (("migration", "qa-migration"), ("performance", "performance"),
+                       ("stability", "stability")):
+        prior, current = deepcopy(first), deepcopy(final)
+        prior["risks"] = current["risks"] = [risk]
+        gate = dict(id=name, when="final" if risk == "migration" else "risk", trigger="AC#1")
+        if risk == "migration":
+            for plan in (prior, current):
+                plan["gates"].append(dict(id="migration", when="merge", candidate=plan["candidate"],
+                                          status="pass", evidence="db#upgrade"))
+        prior["gates"].append(dict(prior["gates"][2], **gate))
+        check(f"{name} 到期前明确转交", len(replay(prior, 0)["gates"]["deferred"]) == 2)
+        check(f"不得漏接 {name}", "未接回" in str(replay(final, 1, prior)["issues"]))
+        current["carry_in"].append(name)
+        result = dict(gate, candidate="M2", status="pass", evidence="M2#result")
+        current["gates"].append(result)
+        if risk != "migration":
+            replay(current, 1, prior)
+            result.update(environment="bench", load="10 clients", metric="10ms", threshold="20ms")
+        else:
+            bad = deepcopy(prior)
+            bad["gates"][-2] = dict(bad["gates"][2], id="migration")
+            replay(bad, 1)
+        replay(current, 0, prior)
+        replay(dict(prior, stage="delivery"), 1)
+    incomplete = deepcopy(final)
+    incomplete["cases"] = incomplete["runs"] = incomplete["reuse"] = []
+    incomplete.update(empty_reason="无记录")
+    replay(incomplete, 1)
+    other_batch = dict(first, batch="other")
+    replay(final, 2, other_batch)
+    replay(dict(final, risks=["???"]), 2)
+    with open(os.path.join(tmp, "duplicate.json"), "w", encoding="utf-8") as f:
+        f.write('{"runs":[],"runs":[]}')
+    duplicate = run(["regression", "duplicate.json"], tmp)
+    check("重复 JSON 字段须拒绝，不能覆盖原结果",
+          duplicate.returncode == 2 and "重复 JSON 字段" in out(duplicate))
+
+
+ALL = [t_regression, t_scope_parallel, t_scope_merge, t_migration_formats, t_lanes_hook, t_scope, t_migrations, t_migration_dir_from_config, t_plan, t_lanes, t_lanes_retirement, t_lanes_worktrees,
        t_hook_bad_input_is_silent, t_session_start_injects_ledger, t_session_start_outside_kit_project,
        t_kernel_edit_warns_once_per_session, t_codex_apply_patch_paths, t_check_after_edit,
        t_subagent_stop_reminds_once, t_session_start_lanes_first, t_lane_worktree_edit,
