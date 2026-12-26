@@ -7,7 +7,7 @@ stdin 是宿主传来的 JSON；需要提醒时输出
 唯一例外是 SubagentStop：团队角色子代理没落账就结束时输出 {"decision": "block", "reason": <提醒>}，
 让它再走一轮去落账，只一次（第二次结束直接放行）。
 不需要提醒时什么都不输出。任何异常都吞掉、退出码一律 0：钩子出错不能拖慢或打断会话。
-宿主输入格式的实测见 docs/superpowers/specs/2026-11-23-check-mechanisms-design.md 附录 A（team-kit 仓库）。
+宿主输入格式的实测见 git show v0.19.1:docs/superpowers/specs/2026-11-23-check-mechanisms-design.md 附录 A（team-kit 仓库）。
 """
 import json
 import os
