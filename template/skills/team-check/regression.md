@@ -61,10 +61,77 @@ python3 skills/team-check/team-check.py regression final.json --previous round1.
 {"id":"coverage","when":"final","candidate":"M2","target":"M3","inputs":"same","basis":"M2..M3#inputs","status":"pass","evidence":"M2/coverage.log"}
 ```
 
-门禁的 `when` 只决定验证时点。所有带 `target` 的门禁都要求 `inputs:"same"`，包括承接的最终门禁和风险专项。改成无关提交、仅给出 `unaffected` 或缺整体比对的跨提交记录均不计入 `gates.passed`。普通非强制用例仍可按 §3.4 逐项证明差异无关。门禁的 `fresh` 和 `defer` 可省略，提供时只能是 JSON 布尔值 `true` 或 `false`，数字、字符串、`null` 等均退出 2。
+所有带 `target` 的门禁都要求 `inputs:"same"`。发布核对时，无关提交、仅给出 `unaffected` 或缺整体比对的跨提交记录均不计入 `gates.passed`。普通非强制用例仍可按 §3.4 逐项证明差异无关。门禁的 `fresh` 和 `defer` 可省略，提供时只能是 JSON 布尔值 `true` 或 `false`，数字、字符串、`null` 等均退出 2。
+
+## 修复、恢复和历史核对
+
+### 实跑时点和原件
+
+用例和门禁可指定 `must_run:"delivery"`（候选实跑）或 `must_run:"release"`（放行时还要重跑）。受影响项标 `affected:true`，按候选必跑处理。`required` 只扩大选例。旧 `fresh:true` 保留放行重跑语义，不和 `must_run` 并用。旧版清单仍按原核对方式读取。新增证明不足时不开放新的复用路径。
+
+涉及修复处置、恢复或显式交付凭据时传 `--evidence-root <目录>`，原始 `runs`、门禁及对应复用行给出 `criteria`、`evidence` 和 `native_sha256`。指针为证据根目录内的文件，可加 `#原生ID`。核对文件非空、路径边界与 SHA-256，修改判据、阈值、环境或负载不视为等价。工程仍须核实原生 ID、语义和来源真实性。
+
+发布时引用显式交付必跑项或首败复验需传 `--tested <交付清单>`。在发布清单写 `tested_candidate`、`tested_sha256`（原清单文件摘要）、`new_merge:false`、`comparison`（整体比对文件路径）及 `comparison_sha256`。同批次已测来源须核对通过，提交变化仅限全部输入和判据一致的场景。仍须逐份传入 `--previous`。放行时强制项不能走复用。发现实际新合入时重新生成合入计划。
+
+原有命令可继续使用。以下参数按需组合，输入均为工程导出的原件。先在新目录保存重判后的计划和已有收据，核对差集。工程按差集补验后，用新文件再核一次，不覆盖首轮结果。
+
+```bash
+python3 skills/team-check/team-check.py regression M2b.json --previous M1.json \
+  --resume M2.json --history history.json --evidence-root ./evidence
+```
+
+- `--previous` 逐份传中间步骤，检查转交与前序问题。`--resume` 传同批次的一次 `final` 或 `delivery` 原始清单，当前也必须是这两类之一。两种来源分别提供，互不替代。恢复时在当前清单写 `resume_sha256`，值为该原始清单文件字节的 SHA-256 小写十六进制摘要。保留原风险、应测范围、强制项、门禁及其时点。范围需要缩小时重新判定。
+- `--history` 传独立冻结的原库数组，每行至少有 `key` 和原 `level`，当前清单用 `history_sha256` 绑定文件摘要。基线与摘要须成对提供。基线中的键在当前 `cases` 中必须逐一出现，适用项写 `basis`，改级另写 `regrade`，退役和替代沿用原规则。历史未决项保留 `pending`。已绑定的基线随批次保持一致。未传基线时只核对已导出内容，恢复时另反查原步骤的待核项。
+
+### 首败复验
+
+在新清单顶层 `resolutions` 逐项记录。下例中 M1 同时出现用例和冒烟失败。即使两者同因，也须分别核对。
+
+```json
+[
+  {"source":"M1","key":["se","core","submit","default"],"failure":"M1/submit",
+   "batch":"B1","source_sha256":"<M1原清单摘要>","failure_type":"assertion","criteria":"AC1",
+   "cause":"保存后未刷新","fix":"fix1","target":"M2","retest":"M2/tests#submit",
+   "decision":"fixed","review":"SA#1"},
+  {"source":"M1","gate":"smoke","failure":"M1/smoke",
+   "batch":"B1","source_sha256":"<M1原清单摘要>","failure_type":"smoke","criteria":"AC1",
+   "cause":"保存后未刷新","fix":"fix1","target":"M2","retest":"M2/smoke",
+   "decision":"fixed","review":"SA#1"}
+]
+```
+
+`source` 和 `failure` 指向原步骤的候选与首次失败的 `evidence`。`fix` 指向修复提交，`review` 指向 SA 的核证结论。只接受 `fixed`，同一来源和原件按四元键或门禁名唯一登记。`target`、`retest` 须与当前候选同键的实际通过记录一致，门禁时点也须相同。仅发布核对可引用已测候选的等价复验原件。不能用同轮重试覆盖原失败。其他前序问题继续单列。人工豁免按《派活与交付》处理。
+
+摘要按原始文件字节计算，`source_sha256` 绑定对应 `--previous` 或 `--resume` 文件。`criteria` 须与首败和复验收据一致。更名时加 `by`（新四元键）和 `equivalence`（等价判据指针）。旧原件不足时先补原件或人工核对，不自动关闭。
+
+### 独立核对最终门禁
+
+仅恢复时允许按单个最终门禁的输入证明等价。以下为同一门禁在两份 `gates` 中的记录，第一行属于原步骤，第二行属于恢复步骤。摘要仅为示例。
+
+```json
+[
+  {"id":"coverage","when":"final","candidate":"M2","status":"pass","evidence":"M2/full#coverage",
+   "criteria":"LINE,BRANCH >=80%","native_sha256":"<门禁原件摘要>","input_file":"M2/inputs","suites":[["se","java"]],
+   "reuse_policy":"config#coverage-v1","input_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+  {"id":"coverage","when":"final","candidate":"M2","target":"M2b","status":"pass","evidence":"M2/full#coverage",
+   "criteria":"LINE,BRANCH >=80%","native_sha256":"<门禁原件摘要>","input_file":"M2b/inputs","suites":[["se","java"]],
+   "reuse_policy":"config#coverage-v1","input_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "inputs":"same","basis":"M2..M2b#coverage-inputs"}
+]
+```
+
+工程按 `reuse_policy` 指向的已验证策略分别生成两份输入清单，包含 §3.5 规定的全部依赖和判据。用相同的排序与编码对清单内容计算 `input_sha256`，将完整比对证据登记在 `basis`。候选 SHA 和输出目录另存。原步骤须直接实跑通过，门禁名、时点、策略、摘要和收据必须吻合。每次合入、风险专项、迁移及显式强制门禁不适用。任一候选触发整套或迁移风险时禁用此入口的门禁复用。发布核对不能借此转引其他候选的门禁。
+
+恢复时普通用例仍须逐条填写 `reuse`。只接受恢复来源中同键、同原件的直接通过记录，跳过、混入失败、未经说明的重复、间接引用和强制实跑均不得抵扣。没有可核原始清单时，保留失败日志并走原验证入口。工具校验文件摘要和声明间的一致性，真实输入清单、原件及裁定由工程和 SA 核实。
+
+`suites` 逐一给出该门禁依赖的角色、套件对。前后有效库须一致，每个键在来源有完整且可验证的实跑原件。两个 `input_file` 在证据根目录下分别核摘要。看 `gates.decisions` 的来源、目标、采用与拒绝原因，逐键复用拒绝见 `rejected_reuse`。
 
 ## 输出与边界
 
+- `verdict` 分列用例执行 `execution`（`passed/failed/incomplete/no_runs`）、已选覆盖 `selected_covered`、门禁 `gates_complete`、历史 `history_clear`、前序 `prior_clear` 和整体核对 `check_ok`。执行只描述已有用例记录。`sa_authorization` 始终为 false。
+- `prior_review` 列出已关闭、尚未关闭、受阻来源及未匹配处置。`history` 给出基线缺项、缺依据、处置数量和待核分级。未提供独立基线时不推定历史库完整。
+- `recovery.run` 与 `run_gates` 给出需补验的键和门禁，`by_reason` 区分失败、缺失、跳过、阻塞、中断和前序补验。`reuse` 与 `reused_gates` 汇总可保留项。`declare` 为漏填的承接声明。仅缺裁定或声明时先补记录，不能把空的补跑清单当成核对通过。
+
 `plan` 保留原计划，`gates` 列已满足、转交和未要求的专项，`gate_records` 保留输入。按 `by_role`、`counts` 查看统计，按 `cases` 追溯到各次结果和复用依据。重点看 `missing`、`failed`、`pending`、`extra`、`repeated`、`ungraded`、`rejected_reuse` 和 `wrong_candidate`。有首败的用例不自动计入有效通过。被拒的历史证据若已由实际结果补齐，只作提示。
 
-退出 0 仅表示输入范围内未发现差集或未说明的问题，1 表示需补验或人工复核，2 表示输入无法判定。命令不运行测试、不读取证据链接、不自行分析产品代码或判断输入等价，不能发现未导出的用例、风险和项目门禁。SA 须核对原库、工程配置、实际候选及初始计划，按《测试规范》「五」给出结论。单角色清单、未到期门禁和负责人接受的缺口均不能自动变成整档通过或部署许可。
+退出 0 仅表示输入范围内未发现差集或未说明的问题，1 表示需补验或人工复核，2 表示输入无法判定。命令不运行测试，仅核对声明及显式指定的本地原件，不自行分析产品代码或判断输入等价，不能发现未导出的用例、风险和项目门禁。SA 须核对原库、工程配置、实际候选及初始计划，按《测试规范》「五」给出结论。单角色清单、未到期门禁和负责人接受的缺口均不能自动变成整档通过或部署许可。

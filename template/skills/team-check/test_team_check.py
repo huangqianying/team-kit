@@ -4,6 +4,7 @@
 全程在临时目录里建 git 仓库与账本，绝不碰真实工程。
 走子进程，因为被测对象包含退出码（0 通过 / 1 有问题 / 2 判不了）。
 """
+import hashlib
 import json
 import os
 import shutil
@@ -576,6 +577,28 @@ def t_notebook_path(tmp):
     check("NotebookEdit 的 notebook_path 也能识别", "AGENTS.md" in ctx(r), r.stdout + r.stderr)
 
 
+def t_handoff(tmp):
+    with open(os.path.join(HERE, "handoff-example.json"), encoding="utf-8") as f:
+        doc = json.load(f)
+
+    def inspect(data, rc):
+        with open(os.path.join(tmp, "sample.json"), "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        result = run(["handoff", "sample.json"], tmp)
+        check("共同交付回放", result.returncode == rc, out(result)[:100])
+        return json.loads(result.stdout)
+    check("引用齐备仍不签发授权", inspect(doc, 0)["authorization"] is False)
+    impact = inspect(dict(doc, changed=["B"]), 1)
+    check("只重核第二轮与交叉项", impact["recheck"] == ["B", "X"] and impact["references"] == ["A"])
+    check("线内缺评审时交叉项也未齐备",
+          inspect(dict(doc, acs=dict(doc["acs"], B=dict(doc["acs"]["B"], sa_review=""))), 1)
+          ["recheck"] == ["B", "X"])
+    for key in ("scope", "shape", "deployment", "version", "acceptance", "main"):
+        check("缺确认或交付不越过 " + key, inspect({k:v for k,v in doc.items() if k != key}, 1)["waiting"] == key)
+    doc["rounds"]["two"]["candidate"] = "M1"
+    check("两轮核同一部署", inspect(doc, 1)["gaps"] == ["round.two"])
+
+
 def t_regression(tmp):
     """以公开 CLI 回放同批次的门禁、覆盖与历史判据。"""
     from copy import deepcopy
@@ -583,12 +606,34 @@ def t_regression(tmp):
     with open(os.path.join(HERE, "regression-example.json"), encoding="utf-8") as f:
         final = json.load(f)
 
-    def replay(doc, rc, previous=None):
+    def sha(data):
+        return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+    def native(row, criteria="AC1"):
+        path = os.path.join(tmp, row["evidence"].split("#")[0])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        data = row["evidence"].split("#")[0].encode()
+        with open(path, "wb") as f:
+            f.write(data)
+        row.update(criteria=criteria, native_sha256=hashlib.sha256(data).hexdigest())
+
+    for entry in final["runs"] + final["gates"]:
+        native(entry)
+
+    def replay(doc, rc, previous=None, *, resume=None, history=None, tested=None):
         def save(name, data):
             with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
                 json.dump(data, f)
             return name
-        args = ["regression", save("check.json", doc)]
+        doc = deepcopy(doc)
+        extra = ["--evidence-root", tmp]
+        for flag, data in (("resume", resume), ("history", history), ("tested", tested)):
+            if data is not None:
+                name = save(flag + ".json", data)
+                with open(os.path.join(tmp, name), "rb") as f:
+                    doc.setdefault(flag + "_sha256", hashlib.sha256(f.read()).hexdigest())
+                extra += ["--" + flag, name]
+        args = ["regression", save("check.json", doc)] + extra
         if previous:
             for index, prior in enumerate(previous if isinstance(previous, list) else [previous]):
                 args += ["--previous", save(f"prior-{index}.json", prior)]
@@ -606,6 +651,174 @@ def t_regression(tmp):
     first["gates"][2] = dict(id="coverage", when="final", defer=True, to="M2", due="部署前",
                              capability="split-report#1")
     a, b = replay(first, 0), replay(final, 0, first)
+    broken = deepcopy(first)
+    broken["runs"][0]["status"] = broken["gates"][1]["status"] = "fail"
+    native(broken["runs"][0])
+    native(broken["gates"][1])
+    resolved = deepcopy(final)
+    review = dict(source="M1", target="M2", cause="折行", fix="fix1", review="SA#1", decision="fixed",
+                  batch="B1", source_sha256=sha(broken), failure_type="assertion", criteria="AC1")
+    resolved["resolutions"] = [
+        dict(review, key=first["runs"][0]["key"], failure="M1/submit", retest="M2/tests#submit"),
+        dict(review, gate="smoke", failure="M1/smoke", retest="M2/smoke")]
+    closed = replay(resolved, 0, broken)
+    check("R1 用例与冒烟分别关闭", len(closed["prior_review"]["closed"]) == 2
+          and closed["verdict"]["prior_clear"] and not closed["verdict"]["sa_authorization"])
+    # 两个前序分别绑定来源清单。第二条通过不能关闭第一条。
+    ac12 = deepcopy(first)
+    ac12.update(candidate="M1b", cases=[dict(final["cases"][2], required=True)])
+    for g in ac12["gates"][:2]:
+        g.update(candidate="M1b", evidence="M1b/" + g["id"])
+    failed = dict(final["runs"][1], candidate="M1b", status="fail", evidence="M1b/AC12")
+    native(failed)
+    ac12["runs"] = [failed]
+    both_done = deepcopy(resolved)
+    both_done["resolutions"].append(dict(review, source="M1b", source_sha256=sha(ac12),
+        key=failed["key"], failure="M1b/AC12", cause="AC12 旧定位", fix="fix2", retest="M2/tests#export"))
+    replay(both_done, 0, [broken, ac12])
+    replay(dict(both_done, resolutions=both_done["resolutions"][2:]), 1, [broken, ac12])
+    replay(dict(both_done, carry_in=[]), 1, [broken, ac12])
+    wrong = deepcopy(both_done)
+    wrong["runs"][1]["threshold"] = "relaxed"
+    replay(wrong, 1, [broken, ac12])
+    wrong = deepcopy(both_done)
+    wrong["runs"][1]["native_sha256"] = "f"*64
+    replay(wrong, 1, [broken, ac12])
+    os.remove(os.path.join(tmp, "M1b/AC12"))
+    replay(both_done, 1, [broken, ac12])
+    native(failed)
+    renamed = deepcopy(resolved)
+    renamed["cases"][0]["key"][2] = renamed["runs"][0]["key"][2] = "renamed"
+    renamed["resolutions"][0].update(by=renamed["cases"][0]["key"], equivalence="AC1#mapping")
+    replay(renamed, 0, broken)
+    del renamed["resolutions"][0]["equivalence"]
+    replay(renamed, 2, broken)
+    latency = deepcopy(final)
+    latency["runs"][0].update(status="fail", metric="753 ms", threshold="750 ms")
+    latency["runs"].append(dict(latency["runs"][0], kind="retry", status="pass", metric="725 ms"))
+    check("保留超限首败和同候选重试", replay(latency, 1)["counts"]["failed"] == 1)
+    for field in ("failure", "source", "target", "retest", "batch", "source_sha256", "criteria"):
+        invalid = deepcopy(resolved)
+        invalid["resolutions"][0][field] = "wrong"
+        replay(invalid, 1, broken)
+    replay(resolved, 1)
+    replay(dict(resolved, resolutions=resolved["resolutions"][:1]), 1, broken)
+    replay(dict(resolved, resolutions=resolved["resolutions"] * 2), 2, broken)
+    replay(dict(resolved, resolutions=[dict(resolved["resolutions"][0], decision="waive")]), 2, broken)
+    invalid = deepcopy(resolved)
+    invalid["resolutions"][0]["key"][-1] = "other"
+    replay(invalid, 1, broken)
+    invalid = deepcopy(resolved)
+    invalid["reuse"].append(dict(invalid["runs"].pop(0), target="M2", inputs="same", basis="old"))
+    replay(invalid, 1, broken)
+    invalid = deepcopy(broken)
+    invalid["gates"].pop(0)
+    replay(resolved, 1, invalid)
+    pending = dict(key=["qa", "archive", "old", "default"], level="P0", history="pending")
+    historic = dict(resolved, cases=resolved["cases"] + [pending])
+    status = replay(historic, 1, broken, history=[pending])
+    check("R2 执行和门禁通过仍可有待核，恢复无需重跑", status["verdict"] == dict(
+          execution="passed", selected_covered=True, gates_complete=True, history_clear=False,
+          prior_clear=True, check_ok=False, sa_authorization=False) and not status["recovery"]["run"])
+    check("R3 历史键不能消失", replay(final, 1, history=[pending])["history"]["absent"] == [pending["key"]])
+    retired = dict(pending, history="retired", basis="AC#retired")
+    replay(dict(final, cases=final["cases"] + [retired]), 0, history=[pending])
+    prior_pending = dict(first, tiers={"se":"delta","qa":"delta"}, empty_reason="无 QA 增量",
+                         cases=first["cases"] + [pending])
+    replay(final, 1, prior_pending)
+    replay(dict(final, cases=final["cases"] + [retired]), 0, prior_pending)
+    replay(dict(final, cases=final["cases"] + [dict(retired, level="P2")]), 1, history=[pending])
+    replay(dict(final, history_sha256="wrong"), 2, history=[pending])
+    replay(final, 2, history=[pending, pending])
+    replay(final, 1, history=[final["cases"][0]])
+    registered = deepcopy(final)
+    registered["cases"][0]["basis"] = "AC#1"
+    replay(registered, 0, history=[final["cases"][0]])
+
+    # 旧步骤的覆盖率已过，Web 有失败，另有一个未启动的用例。
+    source = deepcopy(final)
+    source["reuse"] = []
+    source["runs"][0]["status"] = "fail"
+    source["cases"][2]["key"][1] = source["runs"][1]["key"][1] = "java"
+    with open(os.path.join(tmp, "inputs"), "wb") as f:
+        f.write(b"java-v1")
+    source["gates"][2].update(input_sha256=hashlib.sha256(b"java-v1").hexdigest(),
+                              input_file="inputs", suites=[["se","java"]], reuse_policy="config#Java")
+    restart = deepcopy(final)
+    restart["cases"][2]["key"][1] = "java"
+    restart.update(candidate="M2b", reuse=[], resolutions=[
+        dict(review, source="M2", source_sha256=sha(source), target="M2b", key=source["runs"][0]["key"],
+             failure="M2/tests#submit", retest="M2b/submit")])
+    for r in restart["runs"] + restart["gates"][:2]:
+        r.update(candidate="M2b", evidence="M2b/" + (r["id"] if "id" in r else r["key"][2]))
+        native(r)
+    restart["runs"].append(dict(key=final["cases"][1]["key"], candidate="M2b", status="pass",
+                                 evidence="M2b/retry"))
+    restart["runs"].pop(1)
+    link = dict(target="M2b", inputs="same", basis="M2..M2b#inputs")
+    restart["gates"][2] = dict(source["gates"][2], **link)
+    restart["reuse"] = [dict(source["runs"][1], **link)]
+    resumed = replay(restart, 0, first, resume=source)
+    check("R4 仅复用原始最终门禁，R5 按键恢复", resumed["recovery"]["reused_gates"] == ["coverage"]
+          and resumed["counts"]["covered"] == 4 and resumed["counts"]["reused"] == 1)
+    replay(restart, 1, first)
+    for state in ("skip", "fail", "interrupted"):
+        bad_source = deepcopy(source)
+        bad_source["runs"][1]["status"] = state
+        decision = replay(restart, 1, resume=bad_source)["gates"]["decisions"][0]
+        check("独立套件缺有效实跑，拒绝复用 " + state, not decision["accepted"] and decision["reason"])
+    for field in ("input_file", "native_sha256", "suites"):
+        invalid = deepcopy(restart)
+        del invalid["gates"][2][field]
+        replay(invalid, 1, resume=source)
+    tampered = deepcopy(restart)
+    tampered["gates"][2]["input_file"] = "M1/submit"
+    replay(tampered, 1, resume=source)
+    changed = deepcopy(restart)
+    changed["cases"][2]["affected"] = True
+    check("受影响 Java 任务使原套件证明失效",
+          not replay(changed, 1, resume=source)["gates"]["decisions"][0]["accepted"])
+    replay(dict(restart, resume_sha256="bad"), 2, resume=source)
+    replay(restart, 2, resume=dict(source, batch="other"))
+    replay(restart, 2, resume=first)
+    for change in (dict(input_sha256="b"*64), dict(input_sha256=""), dict(reuse_policy="other"),
+                   dict(candidate="wrong"), dict(evidence="wrong"), dict(inputs="unaffected"),
+                   dict(fresh=True), dict(target="wrong"), dict(threshold="new")):
+        invalid = deepcopy(restart)
+        invalid["gates"][2].update(change)
+        check("R4 失效时列出需要重跑的门禁",
+              "coverage" in replay(invalid, 1, resume=source)["recovery"]["run_gates"])
+    for change in (dict(status="fail"), dict(fresh=True), dict(target="M2")):
+        old = deepcopy(source)
+        old["gates"][2].update(change)
+        replay(restart, 1, resume=old)
+    for risk in ("auth", "runtime", "full", "unknown", "migration"):
+        deny = replay(dict(restart, risks=[risk]), 1, resume=source)
+        check("R4 升档不复用覆盖率", "coverage" not in deny["gates"]["passed"])
+    invalid = deepcopy(restart)
+    invalid["gates"][0] = dict(source["gates"][0], **link)
+    replay(invalid, 1, resume=source)
+    invalid = deepcopy(restart)
+    invalid["reuse"][0]["evidence"] = "other"
+    check("R5 原件不匹配回到实跑", replay(invalid, 1, resume=source)["recovery"]["run"]
+          == [source["runs"][1]["key"]])
+    invalid = deepcopy(restart)
+    invalid["runs"].pop()
+    check("R5 未启动项单独恢复", replay(invalid, 1, resume=source)["recovery"]["run"]
+          == [final["cases"][1]["key"]])
+    invalid = deepcopy(restart)
+    invalid["reuse"].append(dict(source["runs"][0], status="pass", **link))
+    invalid["runs"].pop(0)
+    replay(invalid, 1, resume=source)
+    replay(dict(restart, resolutions=[]), 1, resume=source)
+    replay(dict(restart, history_sha256="missing"), 2, resume=source)
+    replay(dict(restart, cases=restart["cases"][:-1]), 2, resume=source)
+    invalid = deepcopy(restart)
+    invalid["cases"][3]["cross"] = False
+    replay(invalid, 2, resume=source)
+    check("R5 已实跑、未启动和失败分列",
+          replay(source, 1)["recovery"]["by_reason"] ==
+          {"fail": [source["runs"][0]["key"]], "missing": [final["cases"][1]["key"]]})
     release = deepcopy(final)
     release.update(stage="release", commands=[], wall_s=0)
     release["reuse"] += [dict(r, target="M2", inputs="same", basis="tree#1") for r in release["runs"]]
@@ -622,6 +835,30 @@ def t_regression(tmp):
         proof.update(target="M3", inputs="same", basis="M2..M3#inputs")
     check("AC1 纯文档提交保留交叉用例证据", replay(docs, 0)["counts"]["reused"] == 4)
     replay(docs, 0, first)
+    replay(dict(docs, resolutions=resolved["resolutions"]), 1, broken)
+    with open(os.path.join(tmp, "comparison"), "wb") as f:
+        f.write(b"docs only")
+    attested = dict(deepcopy(docs), comparison="comparison", new_merge=False,
+                    comparison_sha256=hashlib.sha256(b"docs only").hexdigest())
+    replay(dict(attested, resolutions=resolved["resolutions"]), 0, broken, tested=resolved)
+    actual = deepcopy(final)
+    for sample in (actual, attested):
+        sample["cases"][0]["must_run"] = "delivery"
+        sample["gates"][2]["must_run"] = "delivery"
+    replay(attested, 0, tested=actual)
+    replay(attested, 1)
+    replay(dict(attested, new_merge=True), 2, tested=actual)
+    replay(dict(attested, tested_sha256="bad"), 2, tested=actual)
+    replay(dict(attested, comparison_sha256="bad"), 2, tested=actual)
+    for row, index in (("cases",0), ("gates",2)):
+        rerun = deepcopy(attested)
+        rerun[row][index]["must_run"] = "release"
+        replay(rerun, 1, tested=actual)
+        rerun[row][index]["fresh"] = False
+        replay(rerun, 2, tested=actual)
+    invalid = deepcopy(docs)
+    invalid["reuse"][1]["candidate"] = "unrelated"
+    replay(dict(invalid, resolutions=resolved["resolutions"]), 1, broken)
     for change in (dict(candidate="unrelated"), dict(candidate="unrelated", inputs="unaffected"),
                    dict(candidate="unrelated", when="merge"), dict(candidate="unrelated", fresh=True),
                    dict(candidate="unrelated", when="risk", trigger="AC"),
@@ -869,7 +1106,7 @@ def t_regression(tmp):
           duplicate.returncode == 2 and "重复 JSON 字段" in out(duplicate))
 
 
-ALL = [t_regression, t_scope_parallel, t_scope_merge, t_migration_formats, t_lanes_hook, t_scope, t_migrations, t_migration_dir_from_config, t_plan, t_lanes, t_lanes_retirement, t_lanes_worktrees,
+ALL = [t_handoff, t_regression, t_scope_parallel, t_scope_merge, t_migration_formats, t_lanes_hook, t_scope, t_migrations, t_migration_dir_from_config, t_plan, t_lanes, t_lanes_retirement, t_lanes_worktrees,
        t_hook_bad_input_is_silent, t_session_start_injects_ledger, t_session_start_outside_kit_project,
        t_kernel_edit_warns_once_per_session, t_codex_apply_patch_paths, t_check_after_edit,
        t_subagent_stop_reminds_once, t_session_start_lanes_first, t_lane_worktree_edit,

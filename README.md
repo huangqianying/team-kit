@@ -43,6 +43,8 @@ bin/kit adopt /path/to/project [路径 …] [--force]
 
 合入前按[测试规范](template/docs/rules/测试规范.md)标明交付批次、候选用途和门禁时点。普通中间合入仍构建、冒烟和做增量验证。最终组合候选接回可集中执行的门禁，各工作项仍分别验收。
 
+多项共同交付可按[协作契约 §2.4](template/docs/rules/团队协作契约.md#共同交付示例)复用需求指针，用 `team-check.py handoff` 回放 AC 变化和确认缺口。失败后按[原件与复验规则](template/skills/team-check/regression.md#修复恢复和历史核对)重新核对。交付预算由工程指定，见[批次计时](template/skills/progress-report/SKILL.md#批次计时和下一项阻塞)。
+
 `bin/kit sync` 保留工程专属配置。已安装工程在「命令」下增补[配置模板](profile/docs/rules/工程配置.md)的「验证门禁与选跑能力」表，保留原命令。登记缺失时 `bin/kit check` 警告，仍用原可核证入口。按[迁移样例和核对格式](template/skills/team-check/regression.md)逐套接入。工程负责运行、导出和证明拆分能力。内核提供清单核对，不自动改变测试调度。
 
 ## 既有工程升级并行规则
@@ -53,7 +55,7 @@ bin/kit adopt /path/to/project [路径 …] [--force]
 
 ## 改内核的流程
 
-1. 在 kit 的 `template/` 里改，运行下方「测试」中的四组自测。
+1. 在 kit 的 `template/` 里改，运行下方「测试」中的全部自测。
 2. 在 kit 提交，打版本标签（见下），推送提交与标签。
 3. 对每个工程 `bin/kit sync <工程>`，在工程里**带路径**提交（`sync` 会打印现成的 `git commit -m "…" -- <路径>` 命令；同一工作树里可能有别人暂存的改动，不带路径会一并提交走）。
 4. `bin/kit check <工程>` 退出 0。
@@ -87,5 +89,6 @@ git push origin main --tags
 python3 bin/test_kit.py
 python3 template/skills/team-ledger/test_team_ledger.py
 python3 template/skills/team-check/test_team_check.py
+python3 template/skills/progress-report/test_timing.py
 bash template/.githooks/tests/hooks.test.sh
 ```

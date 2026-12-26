@@ -1,0 +1,23 @@
+{
+  "batch":"B1", "candidate":"M2", "changed":[],
+  "prd":"p:docs/prds/v1/需求.md#A,B,X",
+  "scope":"owner#scope", "prototype":"u:prototypes/v1/#A,B", "prototype_review":"pm#u",
+  "shape":"owner#shape",
+  "design":"d:docs/designs/v1/设计.md#编排",
+  "reviews":{"pm":"d", "se":"d"},
+  "acs":{
+    "A":{"round":"one","depends":[],"spec":"a:docs/designs/v1/计划一.md#A","sa_review":"sa#a",
+         "se":"s1:docs/designs/v1/计划一.md#自测","pm":"pm#s1","qa_plan":"q1:docs/tests/v1/方案一.md#A",
+         "qa_review":"sa#q1","proof":"t1:docs/tests/v1/报告一.md#A"},
+    "B":{"round":"two","depends":[],"spec":"b:docs/designs/v1/计划二.md#B","sa_review":"sa#b",
+         "se":"s2:docs/designs/v1/计划二.md#自测","pm":"pm#s2","qa_plan":"q2:docs/tests/v1/方案二.md#B",
+         "qa_review":"sa#q2","proof":"t2:docs/tests/v1/报告二.md#B"},
+    "X":{"depends":["A","B"],"proof":"t3:docs/tests/v1/联验.md#X"}
+  },
+  "deployment":{"candidate":"M2","receipt":"test#healthy"},
+  "rounds":{
+    "one":{"pm":"pm#one","owner":"owner#one","candidate":"M2"},
+    "two":{"pm":"pm#two","owner":"owner#two","candidate":"M2"}
+  },
+  "version":"pm#version", "acceptance":"owner#version", "main":"owner#main"
+}

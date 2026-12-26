@@ -112,14 +112,24 @@ def main():
     p = sub.add_parser("plan", help="迭代规划是否有并行编排")
     p.add_argument("file")
     sub.add_parser("lanes", help="工作树与账本登记的线是否一致")
+    h = sub.add_parser("handoff", help="回放共同交付的 AC 依赖和确认缺口")
+    h.add_argument("file")
     r = sub.add_parser("regression", help="按候选核对回归清单、门禁与证据")
     r.add_argument("file", help="工程导出的 JSON 清单")
     r.add_argument("--previous", action="append", default=[], help="同批次中间候选的清单，可重复")
+    r.add_argument("--resume", help="同批次前次最终或独立交付尝试的原始清单")
+    r.add_argument("--history", help="独立的历史用例基线 JSON 数组")
+    r.add_argument("--evidence-root", help="验证原生结果和输入清单的本地证据根目录")
+    r.add_argument("--tested", help="发布核对时的原始交付清单")
     args = ap.parse_args()
     try:
+        if args.cmd == "handoff":
+            import handoff
+            sys.exit(handoff.run(args.file))
         if args.cmd == "regression":
             import regression
-            sys.exit(regression.run(args.file, args.previous))
+            sys.exit(regression.run(args.file, args.previous, args.resume, args.history,
+                                    args.evidence_root, args.tested))
         {"scope": cmd_scope, "migrations": cmd_migrations, "plan": cmd_plan, "lanes": cmd_lanes}[args.cmd](args)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"[team-check] 判不了：{error}")

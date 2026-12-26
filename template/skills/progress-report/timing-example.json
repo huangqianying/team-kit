@@ -1,0 +1,12 @@
+{
+  "batch":"B1", "candidate":"M2", "version":"v1", "budget_min":90,
+  "request":"2026-12-26T09:00:00+08:00", "as_of":"2026-12-26T10:05:00+08:00",
+  "tasks":[
+    {"id":"confirm","role":"owner","kind":"external_wait","start":"2026-12-26T09:00:00+08:00","end":"2026-12-26T09:08:00+08:00"},
+    {"id":"line2","role":"qa","kind":"execution","start":"2026-12-26T09:20:00+08:00","end":"2026-12-26T09:50:00+08:00"},
+    {"id":"M1","role":"se","kind":"execution","start":"2026-12-26T09:31:00+08:00","end":"2026-12-26T09:55:00+08:00"},
+    {"id":"fix","role":"se","kind":"rework","start":"2026-12-26T09:55:00+08:00","end":"2026-12-26T10:00:00+08:00"},
+    {"id":"M2","role":"sa","kind":"queue","after":["line2","M1","fix"],"start":"2026-12-26T10:00:00+08:00","blocker":"等待独占执行机","remaining_min":20},
+    {"id":"deliver","role":"sa","kind":"delivery","after":["M2"],"remaining_min":10}
+  ]
+}
