@@ -84,6 +84,8 @@ def gates(doc, full, issues):
         require(filled(g, "id") and g.get("when") in ("merge", "final", "risk"),
                 "门禁须有 id 和 when")
         name = g["id"]
+        for flag in ("fresh", "defer"):
+            require(type(g.get(flag, False)) is bool, f"门禁 {name} 的 {flag} 须为布尔值")
         require(name not in seen, f"重复门禁 {name}")
         seen.add(name)
         if name in ("build", "smoke"):
@@ -106,10 +108,10 @@ def gates(doc, full, issues):
             issues.append(f"门禁不可转交或转交记录不完整 {name}")
         if name in SPECIALS and not filled(g, "environment", "load", "metric", "threshold"):
             issues.append(f"{name} 缺环境、负载、实测值或阈值")
-        # 发布核对可引用已核证据。其他阶段的门禁都要求本候选的实际收据。
+        # 门禁时点不能放宽收据来源。普通用例的局部复用规则只在用例核对中适用。
         if "target" in g:
-            ok = (stage == "release" and valid_reuse(g, candidate) and not g.get("fresh")
-                  and (tested_at_release(doc, g) or (not full and g["when"] != "merge")))
+            ok = (not g.get("fresh") and valid_reuse(g, candidate)
+                  and g["inputs"] == "same" and tested_at_release(doc, g))
         else:
             ok = (g.get("candidate") == candidate and g.get("status") == "pass"
                   and filled(g, "evidence"))
@@ -286,14 +288,18 @@ def read(path):
 def run(path, previous):
     report = read(path)
     plan = report["plan"]
+    transferred = set()
     for source in previous:
         prior = read(source)
         require(prior["plan"]["stage"] == "intermediate" and plan["stage"] != "intermediate"
                 and prior["plan"]["batch"] == plan["batch"], "只能接回同一批次的中间候选")
         if prior["issues"]:
             report["issues"].append(f"前序候选有未核问题，须核对处置依据 {source}")
-        for gate in prior["gates"]["deferred"]:
-            if gate["id"] not in report["gates"]["passed"]:
-                report["issues"].append(f"未接回 {source} 的门禁 {gate['id']}")
+        transferred.update(gate["id"] for gate in prior["gates"]["deferred"])
+    # 即使提前交付改用原候选，也须同时有承接声明及该候选的有效证据。
+    for name in sorted(transferred.difference(report["carry_in"])):
+        report["issues"].append(f"未声明承接门禁 {name}")
+    for name in sorted(transferred.difference(report["gates"]["passed"])):
+        report["issues"].append(f"未接回门禁 {name}")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return int(bool(report["issues"]))

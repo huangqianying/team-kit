@@ -590,7 +590,8 @@ def t_regression(tmp):
             return name
         args = ["regression", save("check.json", doc)]
         if previous:
-            args += ["--previous", save("prior.json", previous)]
+            for index, prior in enumerate(previous if isinstance(previous, list) else [previous]):
+                args += ["--previous", save(f"prior-{index}.json", prior)]
         r = run(args, tmp)
         check(f"regression {doc['stage']} 返回 {rc}", r.returncode == rc, out(r)[:300])
         return json.loads(r.stdout) if rc != 2 else {}
@@ -620,6 +621,37 @@ def t_regression(tmp):
     for proof in docs["gates"] + docs["reuse"]:
         proof.update(target="M3", inputs="same", basis="M2..M3#inputs")
     check("AC1 纯文档提交保留交叉用例证据", replay(docs, 0)["counts"]["reused"] == 4)
+    replay(docs, 0, first)
+    for change in (dict(candidate="unrelated"), dict(candidate="unrelated", inputs="unaffected"),
+                   dict(candidate="unrelated", when="merge"), dict(candidate="unrelated", fresh=True),
+                   dict(candidate="unrelated", when="risk", trigger="AC"),
+                   dict(inputs="unaffected"), dict(target="other"), dict(fresh=True)):
+        invalid = deepcopy(docs)
+        invalid["gates"][2].update(change)
+        check(f"K1 错误收据不得计入已接回门禁 {change}",
+              "coverage" not in replay(invalid, 1, first)["gates"]["passed"])
+    standalone = deepcopy(docs)
+    standalone["carry_in"] = []
+    standalone["gates"][2]["candidate"] = "unrelated"
+    check("K1 无前序文件也要核对最终门禁来源",
+          "coverage" not in replay(standalone, 1)["gates"]["passed"])
+    no_comparison = dict(docs, comparison="")
+    check("K1 强制门禁跨提交复用需要整体比对",
+          "coverage" not in replay(no_comparison, 1)["gates"]["passed"])
+    ordinary = deepcopy(docs)
+    ordinary["reuse"][0]["inputs"] = "unaffected"
+    check("K1 非强制用例保留局部复用", replay(ordinary, 0)["counts"]["reused"] == 4)
+    for flag in ("fresh", "defer"):
+        for value in (0, 1, "", None):
+            malformed = deepcopy(docs)
+            malformed["gates"][2][flag] = value
+            replay(malformed, 2)
+    valid_flags = deepcopy(docs)
+    valid_flags["gates"][2].update(fresh=False, defer=False)
+    replay(valid_flags, 0, first)
+    malformed_prior = deepcopy(first)
+    malformed_prior["gates"][2]["defer"] = 1
+    replay(final, 2, malformed_prior)
     docs["risks"] = ["full"]
     check("AC1 整套不能混入更早的普通收据", replay(docs, 1)["counts"]["missing"] == 1)
     docs["reuse"][0].update(candidate="M2", evidence="M2/full#retry")
@@ -652,7 +684,28 @@ def t_regression(tmp):
         check("AC2 独立交付或取消后续轮，不能继续转交", replay(changed, 1)["issues"])
         changed["gates"][2] = dict(id="coverage", when="final", candidate="M1",
                                    status="pass", evidence="M1/full")
+        changed["carry_in"] = ["coverage"]
         replay(changed, 0, first)
+    undeclared = dict(final, carry_in=[])
+    check("K2 实跑通过仍需显式登记承接，区别于未执行",
+          replay(undeclared, 1, first)["issues"] == ["未声明承接门禁 coverage"])
+    second = deepcopy(first)
+    second["candidate"] = "M1b"
+    for proof in second["gates"][:2] + second["runs"]:
+        proof["candidate"] = "M1b"
+    second["gates"].append(dict(first["gates"][2], id="audit"))
+    both = deepcopy(final)
+    both["gates"].append(dict(final["gates"][2], id="audit"))
+    check("K2 汇总多份前序转交并去重",
+          replay(dict(both, carry_in=[]), 1, [first, second])["issues"]
+          == ["未声明承接门禁 audit", "未声明承接门禁 coverage"])
+    both["carry_in"].append("audit")
+    replay(both, 0, [first, second])
+    missing_result = deepcopy(final)
+    missing_result["gates"].pop()
+    issues = replay(missing_result, 1, first)["issues"]
+    check("K2 已声明但未接回", "未接回门禁 coverage" in issues
+          and not any("未声明" in issue for issue in issues))
     absent = deepcopy(final)
     absent["gates"].pop()
     absent["carry_in"] = []
